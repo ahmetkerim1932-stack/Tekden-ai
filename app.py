@@ -1191,11 +1191,18 @@ def _seslab_get_audio_bytes(response):
 @app.get("/api/voice/status")
 def td_voice_status(request: Request):
     user = current_user(request)
-    configured = bool(SESLAB_API_KEY and SESLAB_VOICE_ID)
+    key_configured = bool(SESLAB_API_KEY)
+    voice_configured = bool(SESLAB_VOICE_ID)
+    configured = key_configured and voice_configured
     return {
         "available": bool(configured and user),
         "provider": "seslab" if configured else "browser",
         "requires_login": True,
+        "logged_in": bool(user),
+        "api_key_configured": key_configured,
+        "voice_id_configured": voice_configured,
+        "personal_voice_configured": configured,
+        "message": "Kişisel ses hazır." if configured and user else ("Kişisel ses için giriş yapmalısın." if configured else "Render Environment içinde SESLAB_API_KEY ve SESLAB_VOICE_ID ayarlarını kontrol et."),
     }
 
 
@@ -1237,7 +1244,7 @@ def td_voice_speech(body: VoiceSpeechBody, request: Request):
         result = requests.post(
             f"{SESLAB_API_BASE}/tts",
             headers=headers,
-            json={"text": text, "voice_id": SESLAB_VOICE_ID},
+            json={"text": text, "voice_id": SESLAB_VOICE_ID, "language": "tr"},
             timeout=(10, 75),
         )
     except requests.Timeout:
@@ -1253,8 +1260,20 @@ def td_voice_speech(body: VoiceSpeechBody, request: Request):
         raise HTTPException(429, "Seslab geçici kullanım sınırına ulaştı. Biraz sonra tekrar dene.")
     if result.status_code == 503:
         raise HTTPException(503, "Seslab ses üretim servisi şu anda hazır değil.")
+    if result.status_code == 404:
+        try:
+            missing_payload = result.json()
+        except ValueError:
+            missing_payload = None
+        missing_detail = _seslab_error_message(missing_payload)
+        raise HTTPException(502, "Seslab TTS isteği veya ses kimliği bulunamadı (404). Ses kimliğini Seslab panelinden tekrar kontrol et." + (f" Ayrıntı: {missing_detail}" if missing_detail else ""))
     if not result.ok and result.status_code != 202:
-        raise HTTPException(502, f"Seslab ses üretimi başarısız oldu (servis kodu {result.status_code}).")
+        try:
+            failure_payload = result.json()
+        except ValueError:
+            failure_payload = None
+        failure_detail = _seslab_error_message(failure_payload)
+        raise HTTPException(502, f"Seslab ses üretimi başarısız oldu (servis kodu {result.status_code})." + (f" Ayrıntı: {failure_detail}" if failure_detail else ""))
 
     audio_bytes = _seslab_get_audio_bytes(result)
     payload = None
@@ -8151,7 +8170,7 @@ async function send(){
   if(file){const answer=await analyzeAttachment(text,file);bubble('assistant',answer);if(user){try{const saved=await api('/api/save-analysis',{method:'POST',body:JSON.stringify({question:text||'Ekli dosyayı analiz et.',answer,filename:file.name,chat_id:chatId})});if(saved.chat_id)chatId=saved.chat_id;loadChats()}catch(saveError){console.warn('Dosya analizi geçmişe kaydedilemedi',saveError)}}else {guestHistory.push({role:'user',content:(text||'Ekli dosyayı analiz et.')+' [Dosya: '+file.name+']'},{role:'assistant',content:answer});guestHistory=guestHistory.slice(-32);saveGuestHistory()}selectedFile=null;$('fileInput').value='';$('fileName').textContent='';$('fileName').hidden=true;setStatus('Dosya analizi tamamlandı');}
   else if(looksLikeGameRequest(text)){const game=await api('/api/game',{method:'POST',body:JSON.stringify({prompt:text})});gameBubble(game.html);if(!user){guestHistory.push({role:'user',content:text},{role:'assistant',content:'İsteğine göre oynanabilir bir oyun oluşturuldu.'});guestHistory=guestHistory.slice(-32);saveGuestHistory()}setStatus('Oyun hazır');}
   else if(looksLikeImageRequest(text)){await createAndShowImage(text);if(!user){guestHistory.push({role:'user',content:text},{role:'assistant',content:'İstenen görsel oluşturuldu. İstek: '+text});guestHistory=guestHistory.slice(-32);saveGuestHistory()}setStatus('Görsel hazır');}
-  else {if(typeof window.tkRefreshSensorFocus==='function')window.tkRefreshSensorFocus();const streamNode=bubble('assistant','');const streamContent=streamNode.querySelector('.bubble-content');let streamPartial='';setStatus(deepThink?'Tekden AI isteğini daha kapsamlı değerlendiriyor…':'Tekden AI yanıtı hazırlıyor…');const d=await apiChatStream('/api/chat',{method:'POST',body:JSON.stringify({message:text,chat_id:chatId,guest_history:guestHistory,force_search:forceSearch,deep_think:deepThink,stream:true,focus_state:window.tkFocusState||'neutral',sensor_context:window.tkSensorContext||'none'})},value=>{streamPartial=value;streamContent.textContent=value;$('messages').scrollTop=$('messages').scrollHeight});streamContent.textContent=cleanAnswer(d.answer||streamPartial);if(d.sources?.length){const src=document.createElement('details');src.className='sources td-source-footer';const sm=document.createElement('summary');sm.textContent='Kaynakça · '+d.sources.length+' kaynak';src.appendChild(sm);const ol=document.createElement('ol');d.sources.slice(0,8).forEach(x=>{const li=document.createElement('li'),a=document.createElement('a');a.href=x.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent=x.title||x.url;li.appendChild(a);ol.appendChild(li)});src.appendChild(ol);streamNode.appendChild(src)}if(d.chat_id)chatId=d.chat_id;if(docIntent?.format==='docx'){await tdDownloadWord(d.answer,d.sources||[],docIntent.title)}else if(docIntent?.format==='pdf'){await tdDownloadPdf(d.answer,d.sources||[],docIntent.title)}else if(['txt','md','json','html','csv'].includes(docIntent?.format)){tdDownloadText(d.answer,docIntent.title,docIntent.format)}if(!user){guestHistory.push({role:'user',content:text},{role:'assistant',content:d.answer});guestHistory=guestHistory.slice(-32);saveGuestHistory()}if(d.saved===false){setStatus(d.save_error||'UYARI: Bu mesaj Supabase’e kaydedilmedi.');console.error('Tekden AI chat save_status:',d.save_status||'guest-not-saved')}else if(user){try{await window.loadChats()}catch(historyError){console.warn('Sohbet geçmişi yenilenemedi:',historyError);setStatus('Yanıt hazır; sohbet geçmişi yenilenemedi. Sol menüden tekrar deneyebilirsin.')}}if(d.epistemic_check?.performed)setStatus('İkinci doğruluk denetimi tamamlandı'+(d.sources?.length?' · kaynaklar da incelendi':' · mantık ve belirsizlikler kontrol edildi'));else if(d.epistemic_check?.mode==='audit_unavailable')setStatus('Yanıt hazır; ikinci doğruluk denetimi yapılamadı');else if(d.saved===true)setStatus('Mesaj Supabase’e kaydedildi');else if(d.sources?.length)setStatus('Kaynaklarla yanıtlandı');else if(d.search_failed)setStatus('Web araması denendi ancak sağlayıcı sonuç döndürmedi. TAVILY_API_KEY ayarını ve arama sağlayıcısı erişimini kontrol et.');else setStatus('Tamamlandı');}
+  else {if(typeof window.tkRefreshSensorFocus==='function')window.tkRefreshSensorFocus();const streamNode=bubble('assistant','');const streamContent=streamNode.querySelector('.bubble-content');let streamPartial='';setStatus(deepThink?'Tekden AI isteğini daha kapsamlı değerlendiriyor…':'Tekden AI yanıtı hazırlıyor…');const d=await apiChatStream('/api/chat',{method:'POST',body:JSON.stringify({message:text,chat_id:chatId,guest_history:guestHistory,force_search:forceSearch,deep_think:deepThink,stream:true,focus_state:window.tkFocusState||'neutral',sensor_context:window.tkSensorContext||'none'})},value=>{streamPartial=value;streamContent.textContent=value;$('messages').scrollTop=$('messages').scrollHeight});const finalAssistantText=cleanAnswer(d.answer||streamPartial);streamContent.textContent=finalAssistantText;const shouldSpeakReply=!!(speakNext||voiceMode);speakNext=false;voiceMode=false;if(shouldSpeakReply&&finalAssistantText){await tdPlayVoiceResponse(finalAssistantText);}if(d.sources?.length){const src=document.createElement('details');src.className='sources td-source-footer';const sm=document.createElement('summary');sm.textContent='Kaynakça · '+d.sources.length+' kaynak';src.appendChild(sm);const ol=document.createElement('ol');d.sources.slice(0,8).forEach(x=>{const li=document.createElement('li'),a=document.createElement('a');a.href=x.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent=x.title||x.url;li.appendChild(a);ol.appendChild(li)});src.appendChild(ol);streamNode.appendChild(src)}if(d.chat_id)chatId=d.chat_id;if(docIntent?.format==='docx'){await tdDownloadWord(d.answer,d.sources||[],docIntent.title)}else if(docIntent?.format==='pdf'){await tdDownloadPdf(d.answer,d.sources||[],docIntent.title)}else if(['txt','md','json','html','csv'].includes(docIntent?.format)){tdDownloadText(d.answer,docIntent.title,docIntent.format)}if(!user){guestHistory.push({role:'user',content:text},{role:'assistant',content:d.answer});guestHistory=guestHistory.slice(-32);saveGuestHistory()}if(d.saved===false){setStatus(d.save_error||'UYARI: Bu mesaj Supabase’e kaydedilmedi.');console.error('Tekden AI chat save_status:',d.save_status||'guest-not-saved')}else if(user){try{await window.loadChats()}catch(historyError){console.warn('Sohbet geçmişi yenilenemedi:',historyError);setStatus('Yanıt hazır; sohbet geçmişi yenilenemedi. Sol menüden tekrar deneyebilirsin.')}}if(d.epistemic_check?.performed)setStatus('İkinci doğruluk denetimi tamamlandı'+(d.sources?.length?' · kaynaklar da incelendi':' · mantık ve belirsizlikler kontrol edildi'));else if(d.epistemic_check?.mode==='audit_unavailable')setStatus('Yanıt hazır; ikinci doğruluk denetimi yapılamadı');else if(d.saved===true)setStatus('Mesaj Supabase’e kaydedildi');else if(d.sources?.length)setStatus('Kaynaklarla yanıtlandı');else if(d.search_failed)setStatus('Web araması denendi ancak sağlayıcı sonuç döndürmedi. TAVILY_API_KEY ayarını ve arama sağlayıcısı erişimini kontrol et.');else setStatus('Tamamlandı');}
   if($('prompt').value.trim()===text.trim())$('prompt').value='';
  }catch(e){
   // A broken stream can still leave useful partial text visible; retain it.
@@ -8251,7 +8270,7 @@ async function tdPlayPersonalVoice(text){
  if(!spoken||spoken.length>3000)return false;
  try{
   const response=await fetch('/api/voice/speech',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:spoken})});
-  if(!response.ok)throw new Error('Kişisel ses şu anda kullanılamıyor.');
+  if(!response.ok){let message='HTTP '+response.status;try{const payload=await response.json();message=payload.detail||payload.message||message}catch{}throw new Error(message)}
   const blob=await response.blob();
   if(!blob.size)throw new Error('Ses verisi boş döndü.');
   if(window.tdPersonalVoiceAudio){try{window.tdPersonalVoiceAudio.pause()}catch{}}
@@ -8260,25 +8279,36 @@ async function tdPlayPersonalVoice(text){
   const audio=new Audio(tdPersonalVoiceObjectUrl);window.tdPersonalVoiceAudio=audio;
   audio.onended=()=>{if(tdPersonalVoiceObjectUrl){URL.revokeObjectURL(tdPersonalVoiceObjectUrl);tdPersonalVoiceObjectUrl=null}};
   await audio.play();
-  setStatus('Yanıt kişisel ses modelinle yapay olarak seslendiriliyor…');
+  setStatus('Yanıt kişisel ses modelinle seslendiriliyor…');
   return true;
- }catch(error){return false}
-}
-const oldBubble=bubble; bubble=function(role,content,sources=[]){
- const el=oldBubble(role,content,sources);
- if(role==='assistant'&&(voiceMode||speakNext)){
-  speakNext=false;
-  const spoken=cleanAnswer(content);
-  (async()=>{
-   const played=await tdPlayPersonalVoice(spoken);
-   if(!played&&'speechSynthesis'in window){
-    if(window.tdPersonalVoiceAudio){try{window.tdPersonalVoiceAudio.pause()}catch{}}
-    const u=new SpeechSynthesisUtterance(spoken);u.lang='tr-TR';window.speechSynthesis.cancel();window.speechSynthesis.speak(u);
-   }
-  })();
+ }catch(error){
+  const detail=String(error?.message||error||'Bilinmeyen hata').slice(0,220);
+  console.warn('Tekden AI personal voice error:',detail);
+  setStatus('Kişisel ses kullanılamadı: '+detail+' · Standart ses deneniyor…');
+  return false;
  }
- return el;
-};
+}
+function tdPlayBrowserVoice(text){
+ const spoken=String(text||'').trim();
+ if(!spoken||!('speechSynthesis' in window))return false;
+ try{
+  if(window.tdPersonalVoiceAudio){try{window.tdPersonalVoiceAudio.pause()}catch{}}
+  window.speechSynthesis.cancel();
+  const utterance=new SpeechSynthesisUtterance(spoken);utterance.lang='tr-TR';utterance.rate=1;utterance.volume=1;
+  utterance.onerror=(event)=>setStatus('Ses yanıtı oynatılamadı: '+(event.error||'tarayıcı hatası'));
+  window.speechSynthesis.speak(utterance);
+  setStatus('Yanıt tarayıcının Türkçe sesiyle okunuyor.');
+  return true;
+ }catch(error){console.warn('Browser speech fallback failed:',error);return false}
+}
+async function tdPlayVoiceResponse(text){
+ if(await tdPlayPersonalVoice(text))return true;
+ if(tdPlayBrowserVoice(text))return true;
+ setStatus('Ses yanıtı oynatılamadı. Tarayıcı ses ve otomatik oynatma izinlerini kontrol et.');
+ return false;
+}
+// Voice playback is triggered after the streamed assistant text is complete.
+// Do not start speech when send() creates its initially empty streaming bubble.
 $('sendBtn').onclick=send;
 $('prompt').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}});$('attachBtn')?.addEventListener('click',()=> $('fileInput').click());$('fileInput').onchange=e=>{selectedFile=e.target.files?.[0]||null;if(selectedFile&&selectedFile.size>12*1024*1024){alert('Dosya en fazla 12 MB olabilir.');selectedFile=null;$('fileInput').value=''}$('fileName').textContent=selectedFile?selectedFile.name:'';$('fileName').hidden=!selectedFile;if(selectedFile)setStatus("Dosya hazır · sorunu yazıp Gönder'e bas")};$('imageBtn').onclick=generateImage;$('searchBtn').onclick=()=>{forceSearch=!forceSearch;$('searchBtn').style.borderColor=forceSearch?'#a78bfa':'var(--line)';$('searchBtn').textContent='⌕';$('searchBtn').title=forceSearch?'Bu mesajda web araması zorunlu':'Otomatik web araması açık. Tıklayarak bu mesajda aramayı zorla.';$('searchBtn').setAttribute('aria-label',forceSearch?'Bu mesajda web araması zorunlu':'Web aramasını zorla');setStatus(forceSearch?'Bu mesajda web araması zorunlu':'Otomatik arama açık; güncel bilgi gerektiğinde kendiliğinden arar')};$('thinkBtn').onclick=()=>{deepThink=!deepThink;$('thinkBtn').setAttribute('aria-pressed',String(deepThink));$('thinkBtn').style.borderColor=deepThink?'#438de7':'var(--line)';$('thinkBtn').style.background=deepThink?'#eaf4ff':'';$('thinkBtn').textContent='🧠';$('thinkBtn').title=deepThink?'Derin düşün açık':'Derin düşünmeyi aç';$('thinkBtn').setAttribute('aria-label',deepThink?'Derin düşün açık':'Derin düşün');setStatus(deepThink?'Yüksek düşünme seviyesi açık; yanıt biraz daha uzun sürebilir.':'Hızlı yanıt modu açık.')};$('newChat').onclick=newChat;$('mobileNew').onclick=newChat;$('closeModal').onclick=closeModal;$('modalback').onclick=e=>{if(e.target===$('modalback'))closeModal()};
 let authMode='login',authBusy=false;
@@ -16994,6 +17024,22 @@ def td_public_app_version_v46():
         "v44_google_branding_preserved": True,
         "v43_adsense_and_v42_moderation_preserved": True,
     }
+
+@app.get("/api/version-v47", include_in_schema=False)
+def td_public_app_version_v47():
+    return {
+        "app": "Tekden AI",
+        "build": "2026-11-29-v47-seslab-voicechat-playback-fix",
+        "personal_voice_provider": "seslab",
+        "personal_voice_configured": bool(SESLAB_API_KEY and SESLAB_VOICE_ID),
+        "voice_chat_playback_after_stream": True,
+        "browser_voice_fallback": True,
+        "voice_status_diagnostics": True,
+        "v46_seslab_integration_preserved": True,
+        "v44_google_branding_preserved": True,
+        "v43_adsense_and_v42_moderation_preserved": True,
+    }
+
 
 @app.middleware("http")
 async def td_v44_google_branding_metadata(request: Request, call_next):
