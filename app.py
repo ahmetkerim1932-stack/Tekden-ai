@@ -35,6 +35,11 @@ POLLINATIONS_IMAGE_MODEL = os.getenv("POLLINATIONS_IMAGE_MODEL", "flux").strip()
 # Hugging Face free-tier credits are limited and may change.
 HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
 
+# Optional Seslab personal-voice replies. Keep credentials server-side in Render Environment.
+SESLAB_API_KEY = os.getenv("SESLAB_API_KEY", "").strip()
+SESLAB_VOICE_ID = os.getenv("SESLAB_VOICE_ID", "").strip()
+SESLAB_API_BASE = "https://seslab.com.tr/api/v1"
+
 # V30 image-provider fallback settings. Keys remain server-side only.
 CF_ACCOUNT_ID = os.getenv("CF_ACCOUNT_ID", "").strip()
 CF_API_TOKEN = os.getenv("CF_API_TOKEN", "").strip()
@@ -1034,6 +1039,9 @@ class ChatBody(BaseModel):
 class ImageBody(BaseModel):
     prompt: str = Field(min_length=2, max_length=2000)
 
+class VoiceSpeechBody(BaseModel):
+    text: str = Field(min_length=1, max_length=3000)
+
 class GameBody(BaseModel):
     prompt: str = Field(min_length=3, max_length=5000)
 
@@ -1126,6 +1134,200 @@ def require_plus_user(request: Request):
             "Zihin Atölyesi yalnızca Tekden AI Plus üyelerine özeldir. Kullanmak için Plus planına geçmelisin."
         )
     return user
+
+
+# Seslab TTS is optional. Guests keep the existing browser voice; signed-in users
+# can use the configured personal voice. Credentials stay server-side.
+_SESLAB_TTS_REQUESTS = {}
+_SESLAB_TTS_LOCK = threading.Lock()
+
+
+def _seslab_audio_url(payload):
+    """Extract a documented audio_url from common Seslab response envelopes."""
+    if not isinstance(payload, dict):
+        return ""
+    candidates = [payload]
+    for key in ("data", "result", "job", "output"):
+        value = payload.get(key)
+        if isinstance(value, dict):
+            candidates.append(value)
+    for item in candidates:
+        for key in ("audio_url", "audioUrl", "url"):
+            value = item.get(key)
+            if isinstance(value, str) and value.strip().startswith("https://"):
+                return value.strip()
+    return ""
+
+
+def _seslab_job_id(payload):
+    if not isinstance(payload, dict):
+        return ""
+    for item in (payload, payload.get("data"), payload.get("result"), payload.get("job")):
+        if isinstance(item, dict):
+            for key in ("id", "job_id", "task_id"):
+                value = item.get(key)
+                if value is not None and str(value).strip():
+                    return str(value).strip()
+    return ""
+
+
+def _seslab_error_message(payload):
+    if isinstance(payload, dict):
+        for key in ("error", "message", "detail"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:300]
+    return ""
+
+
+def _seslab_get_audio_bytes(response):
+    """Return direct audio bytes when the API responds with an audio body."""
+    content_type = (response.headers.get("Content-Type") or "").lower()
+    if content_type.startswith("audio/") or response.content[:3] == b"ID3" or response.content[:4] == b"RIFF":
+        return response.content
+    return b""
+
+
+@app.get("/api/voice/status")
+def td_voice_status(request: Request):
+    user = current_user(request)
+    configured = bool(SESLAB_API_KEY and SESLAB_VOICE_ID)
+    return {
+        "available": bool(configured and user),
+        "provider": "seslab" if configured else "browser",
+        "requires_login": True,
+    }
+
+
+@app.post("/api/voice/speech")
+def td_voice_speech(body: VoiceSpeechBody, request: Request):
+    user = require_user(request)
+    if not SESLAB_API_KEY or not SESLAB_VOICE_ID:
+        raise HTTPException(503, "Kişisel ses motoru henüz yapılandırılmadı. Tarayıcının standart sesi kullanılabilir.")
+
+    text = re.sub(r"\s+", " ", str(body.text or "")).strip()
+    if not text:
+        raise HTTPException(400, "Seslendirilecek metin boş olamaz.")
+    if len(text) > 5000:
+        raise HTTPException(413, "Seslendirme metni 5.000 karakteri geçemez.")
+
+    now = time.time()
+    user_key = str(user.get("id", ""))
+    with _SESLAB_TTS_LOCK:
+        recent = [stamp for stamp in _SESLAB_TTS_REQUESTS.get(user_key, []) if now - stamp < 60]
+        if len(recent) >= 12:
+            raise HTTPException(429, "Sesli yanıt sınırına ulaşıldı. Bir dakika sonra tekrar dene.")
+        recent.append(now)
+        _SESLAB_TTS_REQUESTS[user_key] = recent
+        if len(_SESLAB_TTS_REQUESTS) > 2000:
+            for old_key, stamps in list(_SESLAB_TTS_REQUESTS.items()):
+                active = [stamp for stamp in stamps if now - stamp < 60]
+                if active:
+                    _SESLAB_TTS_REQUESTS[old_key] = active
+                else:
+                    _SESLAB_TTS_REQUESTS.pop(old_key, None)
+
+    headers = {
+        "Authorization": f"Bearer {SESLAB_API_KEY}",
+        "Content-Type": "application/json",
+        "Accept": "application/json, audio/*",
+    }
+
+    try:
+        result = requests.post(
+            f"{SESLAB_API_BASE}/tts",
+            headers=headers,
+            json={"text": text, "voice_id": SESLAB_VOICE_ID},
+            timeout=(10, 75),
+        )
+    except requests.Timeout:
+        raise HTTPException(504, "Seslab ses üretimi zaman aşımına uğradı.")
+    except requests.RequestException:
+        raise HTTPException(502, "Seslab servisine şu anda ulaşılamıyor.")
+
+    if result.status_code == 401:
+        raise HTTPException(502, "Seslab API anahtarı geçersiz. Render Environment ayarlarını kontrol et.")
+    if result.status_code == 402:
+        raise HTTPException(503, "Seslab hesabında yeterli seslendirme kredisi bulunmuyor.")
+    if result.status_code == 429:
+        raise HTTPException(429, "Seslab geçici kullanım sınırına ulaştı. Biraz sonra tekrar dene.")
+    if result.status_code == 503:
+        raise HTTPException(503, "Seslab ses üretim servisi şu anda hazır değil.")
+    if not result.ok and result.status_code != 202:
+        raise HTTPException(502, f"Seslab ses üretimi başarısız oldu (servis kodu {result.status_code}).")
+
+    audio_bytes = _seslab_get_audio_bytes(result)
+    payload = None
+    if not audio_bytes:
+        try:
+            payload = result.json()
+        except ValueError:
+            payload = None
+
+    audio_url = _seslab_audio_url(payload)
+    job_id = _seslab_job_id(payload)
+
+    # Seslab returns audio_url for short synchronous jobs and 202 + id for jobs
+    # that take longer. Poll the documented GET /tts?id= endpoint for the latter.
+    if not audio_url and not audio_bytes and job_id:
+        deadline = time.monotonic() + 65
+        while time.monotonic() < deadline:
+            time.sleep(1)
+            try:
+                poll = requests.get(
+                    f"{SESLAB_API_BASE}/tts",
+                    params={"id": job_id},
+                    headers={"Authorization": f"Bearer {SESLAB_API_KEY}", "Accept": "application/json, audio/*"},
+                    timeout=(10, 25),
+                )
+            except requests.RequestException:
+                continue
+            if poll.status_code == 401:
+                raise HTTPException(502, "Seslab API anahtarı doğrulanamadı.")
+            if poll.status_code == 402:
+                raise HTTPException(503, "Seslab hesabında yeterli seslendirme kredisi bulunmuyor.")
+            if not poll.ok and poll.status_code != 202:
+                continue
+            audio_bytes = _seslab_get_audio_bytes(poll)
+            if audio_bytes:
+                break
+            try:
+                poll_payload = poll.json()
+            except ValueError:
+                poll_payload = None
+            audio_url = _seslab_audio_url(poll_payload)
+            if audio_url:
+                break
+            state = ""
+            if isinstance(poll_payload, dict):
+                state = str(poll_payload.get("status") or poll_payload.get("state") or "").lower()
+            if state in ("failed", "error", "cancelled", "canceled"):
+                detail = _seslab_error_message(poll_payload)
+                raise HTTPException(502, "Seslab ses üretimi tamamlanamadı." + (f" {detail}" if detail else ""))
+        if not audio_url and not audio_bytes:
+            raise HTTPException(504, "Seslab ses üretimi henüz tamamlanmadı. Biraz sonra tekrar dene.")
+
+    if audio_url and not audio_bytes:
+        try:
+            audio_response = requests.get(audio_url, timeout=(10, 45), headers={"Accept": "audio/*"})
+        except requests.RequestException:
+            raise HTTPException(502, "Seslab ses dosyasına ulaşılamadı.")
+        if not audio_response.ok:
+            raise HTTPException(502, "Seslab ses dosyası indirilemedi.")
+        audio_bytes = audio_response.content
+
+    if not audio_bytes:
+        detail = _seslab_error_message(payload)
+        raise HTTPException(502, "Seslab geçerli ses verisi döndürmedi." + (f" {detail}" if detail else ""))
+
+    return Response(
+        content=audio_bytes,
+        media_type="audio/mpeg",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 def clean_short_text(value: str, limit: int = 120) -> str:
@@ -8043,7 +8245,40 @@ bubble=function(role,content,sources=[]){
  return node;
 };
 
-const oldBubble=bubble; bubble=function(role,content,sources=[]){const el=oldBubble(role,content,sources);if(role==='assistant'&&(voiceMode||speakNext)&&'speechSynthesis'in window){speakNext=false;const u=new SpeechSynthesisUtterance(cleanAnswer(content));u.lang='tr-TR';window.speechSynthesis.cancel();window.speechSynthesis.speak(u)}return el};
+let tdPersonalVoiceObjectUrl=null;
+async function tdPlayPersonalVoice(text){
+ const spoken=String(text||'').trim();
+ if(!spoken||spoken.length>3000)return false;
+ try{
+  const response=await fetch('/api/voice/speech',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:spoken})});
+  if(!response.ok)throw new Error('Kişisel ses şu anda kullanılamıyor.');
+  const blob=await response.blob();
+  if(!blob.size)throw new Error('Ses verisi boş döndü.');
+  if(window.tdPersonalVoiceAudio){try{window.tdPersonalVoiceAudio.pause()}catch{}}
+  if(tdPersonalVoiceObjectUrl){URL.revokeObjectURL(tdPersonalVoiceObjectUrl);tdPersonalVoiceObjectUrl=null}
+  tdPersonalVoiceObjectUrl=URL.createObjectURL(blob);
+  const audio=new Audio(tdPersonalVoiceObjectUrl);window.tdPersonalVoiceAudio=audio;
+  audio.onended=()=>{if(tdPersonalVoiceObjectUrl){URL.revokeObjectURL(tdPersonalVoiceObjectUrl);tdPersonalVoiceObjectUrl=null}};
+  await audio.play();
+  setStatus('Yanıt kişisel ses modelinle yapay olarak seslendiriliyor…');
+  return true;
+ }catch(error){return false}
+}
+const oldBubble=bubble; bubble=function(role,content,sources=[]){
+ const el=oldBubble(role,content,sources);
+ if(role==='assistant'&&(voiceMode||speakNext)){
+  speakNext=false;
+  const spoken=cleanAnswer(content);
+  (async()=>{
+   const played=await tdPlayPersonalVoice(spoken);
+   if(!played&&'speechSynthesis'in window){
+    if(window.tdPersonalVoiceAudio){try{window.tdPersonalVoiceAudio.pause()}catch{}}
+    const u=new SpeechSynthesisUtterance(spoken);u.lang='tr-TR';window.speechSynthesis.cancel();window.speechSynthesis.speak(u);
+   }
+  })();
+ }
+ return el;
+};
 $('sendBtn').onclick=send;
 $('prompt').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}});$('attachBtn')?.addEventListener('click',()=> $('fileInput').click());$('fileInput').onchange=e=>{selectedFile=e.target.files?.[0]||null;if(selectedFile&&selectedFile.size>12*1024*1024){alert('Dosya en fazla 12 MB olabilir.');selectedFile=null;$('fileInput').value=''}$('fileName').textContent=selectedFile?selectedFile.name:'';$('fileName').hidden=!selectedFile;if(selectedFile)setStatus("Dosya hazır · sorunu yazıp Gönder'e bas")};$('imageBtn').onclick=generateImage;$('searchBtn').onclick=()=>{forceSearch=!forceSearch;$('searchBtn').style.borderColor=forceSearch?'#a78bfa':'var(--line)';$('searchBtn').textContent='⌕';$('searchBtn').title=forceSearch?'Bu mesajda web araması zorunlu':'Otomatik web araması açık. Tıklayarak bu mesajda aramayı zorla.';$('searchBtn').setAttribute('aria-label',forceSearch?'Bu mesajda web araması zorunlu':'Web aramasını zorla');setStatus(forceSearch?'Bu mesajda web araması zorunlu':'Otomatik arama açık; güncel bilgi gerektiğinde kendiliğinden arar')};$('thinkBtn').onclick=()=>{deepThink=!deepThink;$('thinkBtn').setAttribute('aria-pressed',String(deepThink));$('thinkBtn').style.borderColor=deepThink?'#438de7':'var(--line)';$('thinkBtn').style.background=deepThink?'#eaf4ff':'';$('thinkBtn').textContent='🧠';$('thinkBtn').title=deepThink?'Derin düşün açık':'Derin düşünmeyi aç';$('thinkBtn').setAttribute('aria-label',deepThink?'Derin düşün açık':'Derin düşün');setStatus(deepThink?'Yüksek düşünme seviyesi açık; yanıt biraz daha uzun sürebilir.':'Hızlı yanıt modu açık.')};$('newChat').onclick=newChat;$('mobileNew').onclick=newChat;$('closeModal').onclick=closeModal;$('modalback').onclick=e=>{if(e.target===$('modalback'))closeModal()};
 let authMode='login',authBusy=false;
@@ -16729,6 +16964,34 @@ def td_public_app_version_v44():
         "website_structured_data_on_homepage": True,
         "og_site_name_on_homepage": True,
         "homepage_title_updated": True,
+        "v43_adsense_and_v42_moderation_preserved": True,
+    }
+
+
+@app.get("/api/version-v45", include_in_schema=False)
+def td_public_app_version_v45():
+    return {
+        "app": "Tekden AI",
+        "build": "2026-11-29-v45-personal-voice-tts",
+        "personal_voice_api": True,
+        "personal_voice_configured": bool(SESLAB_API_KEY and SESLAB_VOICE_ID),
+        "personal_voice_provider": "seslab",
+        "browser_voice_fallback": True,
+        "v44_google_branding_preserved": True,
+        "v43_adsense_and_v42_moderation_preserved": True,
+    }
+
+
+@app.get("/api/version-v46", include_in_schema=False)
+def td_public_app_version_v46():
+    return {
+        "app": "Tekden AI",
+        "build": "2026-11-29-v46-seslab-personal-voice",
+        "personal_voice_provider": "seslab",
+        "personal_voice_configured": bool(SESLAB_API_KEY and SESLAB_VOICE_ID),
+        "browser_voice_fallback": True,
+        "v45_personal_voice_integration_updated": True,
+        "v44_google_branding_preserved": True,
         "v43_adsense_and_v42_moderation_preserved": True,
     }
 
