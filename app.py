@@ -528,12 +528,13 @@ def init_db():
                 conn.execute("INSERT INTO users(username,password_hash,plan) VALUES(%s,%s,'plus')", (OWNER_USERNAME, hash_password(OWNER_PASSWORD)))
         # Additional plan accounts receive plan access only, never owner/admin privileges.
         # Existing Extra Pro and Extra Plus variables keep their original behavior.
-        # EXTRA_PLUS_2_* adds one more independently configurable Plus account.
+        # EXTRA_PLUS_2_* and EXTRA_PLUS_3_* add independently configurable Plus accounts.
         configured_names = {OWNER_USERNAME.casefold()} if OWNER_USERNAME else set()
         for extra_username, extra_password, extra_plan in (
             (EXTRA_PRO_USERNAME, EXTRA_PRO_PASSWORD, "pro"),
             (EXTRA_PLUS_USERNAME, EXTRA_PLUS_PASSWORD, "plus"),
             (EXTRA_PLUS_2_USERNAME, EXTRA_PLUS_2_PASSWORD, "plus"),
+            (EXTRA_PLUS_3_USERNAME, EXTRA_PLUS_3_PASSWORD, "plus"),
         ):
             normalized_extra_name = str(extra_username or "").strip().casefold()
             if (not extra_username or not extra_password or not 3 <= len(extra_username) <= 32
@@ -2012,8 +2013,9 @@ def _td_stream_ndjson_event(payload: dict) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
 
 
-def _td_stream_ollama_response(response):
+def _td_stream_ollama_response(response, meta=None):
     """Yield final-content deltas from an Ollama NDJSON stream; omit hidden thinking."""
+    meta = meta if isinstance(meta, dict) else {}
     yielded = False
     try:
         for raw_line in response.iter_lines(decode_unicode=True):
@@ -2033,6 +2035,7 @@ def _td_stream_ollama_response(response):
                 yielded = True
                 yield piece
             if chunk.get("done"):
+                meta["finish_reason"] = str(chunk.get("done_reason") or "stop").lower()
                 break
     finally:
         try:
@@ -2043,8 +2046,9 @@ def _td_stream_ollama_response(response):
         raise RuntimeError("Model akışlı yanıt döndürmedi.")
 
 
-def _td_stream_openai_response(response):
+def _td_stream_openai_response(response, meta=None):
     """Yield OpenAI-compatible SSE content deltas (Groq/HF-compatible format)."""
+    meta = meta if isinstance(meta, dict) else {}
     yielded = False
     try:
         for raw_line in response.iter_lines(decode_unicode=True):
@@ -2063,6 +2067,8 @@ def _td_stream_openai_response(response):
             except (TypeError, ValueError):
                 continue
             choices = chunk.get("choices") or []
+            if choices and choices[0].get("finish_reason"):
+                meta["finish_reason"] = str(choices[0].get("finish_reason")).lower()
             delta = choices[0].get("delta", {}) if choices else {}
             piece = delta.get("content") if isinstance(delta, dict) else ""
             if isinstance(piece, list):
@@ -2125,6 +2131,7 @@ def stream_ollama_chat_events(messages, model, think_effort, *, user=None, chat_
         prepared = td_prepare_ollama_messages_v11(messages)
         stream_complete = False
         stream_error = None
+        provider_meta = {}
 
         # Deep Think uses the established high-effort provider chain in a single
         # non-streaming inference, then emits the completed answer as one stream
@@ -2166,11 +2173,11 @@ def stream_ollama_chat_events(messages, model, think_effort, *, user=None, chat_
                     headers={"Authorization": "Bearer " + GROQ_API_KEY,
                              "Content-Type": "application/json", "Accept": "text/event-stream"},
                     json={"model": GROQ_MODEL, "messages": prepared,
-                          "max_tokens": 700, "stream": True},
+                          "max_tokens": 4096, "stream": True},
                     timeout=(5, 75), stream=True,
                 )
                 response = _td_checked_stream_response(response, "groq_stream")
-                iterator = _td_stream_openai_response(response)
+                iterator = _td_stream_openai_response(response, provider_meta)
                 for piece in iterator:
                     provider_used = "groq_free_tier"
                     yield emit_piece(piece)
@@ -2194,12 +2201,12 @@ def stream_ollama_chat_events(messages, model, think_effort, *, user=None, chat_
                     headers = {"Content-Type": "application/json", "Accept": "application/x-ndjson"}
                     if local_settings.get("token"):
                         headers["Authorization"] = "Bearer " + local_settings["token"]
-                    payload = {"model": local_model, "messages": prepared, "stream": True, "keep_alive": "10m"}
+                    payload = {"model": local_model, "messages": prepared, "stream": True, "keep_alive": "10m", "options": {"num_predict": 8192}}
                     if think_effort == "high": payload["think"] = "high"
                     response = requests.post(local_settings["base_url"] + "/api/chat", headers=headers,
                                              json=payload, timeout=(4, 120), stream=True)
                     response = _td_checked_stream_response(response, "private_ollama_stream")
-                    for piece in _td_stream_ollama_response(response):
+                    for piece in _td_stream_ollama_response(response, provider_meta):
                         provider_used = "private_ollama"
                         yield emit_piece(piece)
                     stream_complete = bool(answer_parts)
@@ -2223,7 +2230,7 @@ def stream_ollama_chat_events(messages, model, think_effort, *, user=None, chat_
             for candidate_index, candidate in enumerate((candidates or [])[:2]):
                 response = None
                 try:
-                    payload = {"model": candidate, "messages": prepared, "stream": True, "keep_alive": "10m"}
+                    payload = {"model": candidate, "messages": prepared, "stream": True, "keep_alive": "10m", "options": {"num_predict": 8192}}
                     if think_effort == "high": payload["think"] = "high"
                     response = requests.post(
                         "https://ollama.com/api/chat",
@@ -2232,7 +2239,7 @@ def stream_ollama_chat_events(messages, model, think_effort, *, user=None, chat_
                         json=payload, timeout=(5, 150 if think_effort == "high" else 90), stream=True,
                     )
                     response = _td_checked_stream_response(response, "ollama_cloud_stream")
-                    for piece in _td_stream_ollama_response(response):
+                    for piece in _td_stream_ollama_response(response, provider_meta):
                         provider_used = "ollama_cloud"
                         yield emit_piece(piece)
                     stream_complete = bool(answer_parts)
@@ -2251,6 +2258,33 @@ def stream_ollama_chat_events(messages, model, think_effort, *, user=None, chat_
                         break
             if not stream_complete and not answer_parts and last_cloud_error:
                 stream_error = last_cloud_error
+
+        # If a provider explicitly reports a token-limit stop, continue once
+        # from the exact last text instead of leaving a numbered list or sentence
+        # unfinished. This is bounded to one extra completion to avoid loops.
+        finish_reason = str(provider_meta.get("finish_reason") or "").lower()
+        if stream_complete and answer_parts and finish_reason in ("length", "max_tokens", "token_limit"):
+            try:
+                current_text = "".join(answer_parts).strip()
+                continuation_messages = list(prepared) + [
+                    {"role": "assistant", "content": current_text[-18000:]},
+                    {"role": "user", "content": (
+                        "Önceki yanıtın token sınırında kesildi. Yalnızca kaldığın yerden devam et; "
+                        "önceki metni tekrar etme. Açıkta kalan listeyi, cümleyi ve sonucu tamamla. "
+                        "Yeni bir başlangıç veya tekrar özeti yazma."
+                    )},
+                ]
+                continuation = call_ollama(
+                    continuation_messages, selected_model,
+                    "high" if think_effort == "high" else None,
+                )
+                continuation = str(continuation or "").strip()
+                if continuation:
+                    yield emit_piece("\n\n" + continuation)
+                    provider_used = (provider_used or "provider") + "+continuation"
+            except Exception as continuation_error:
+                print("[Tekden AI] Yanıt devamı alınamadı:", type(continuation_error).__name__)
+                yield _td_stream_ndjson_event({"type": "warning", "warning": "Yanıt sağlayıcısının çıktı sınırına ulaşıldı; mevcut metin korundu."})
 
         # Recover through the legacy provider chain only when the streaming
         # failure was not an explicit credit gate. A repeated 402 request to the
@@ -3211,6 +3245,97 @@ def export_document_pdf(body: DocumentExportBody):
     })
 
 
+def _td_pptx_xml_escape(value: str) -> str:
+    clean = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(value or ""))
+    return html_escape(clean, quote=False)
+
+
+def build_pptx_bytes(title: str, content: str, sources: list[DocumentSource] | None = None) -> bytes:
+    """Build a small, editable 16:9 PowerPoint deck with standard-library OOXML."""
+    import textwrap as _td_textwrap
+    paragraphs = []
+    for raw in str(content or "").replace("\r", "").split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("```"):
+            continue
+        if line.startswith("#"):
+            paragraphs.append(("heading", re.sub(r"^#{1,6}\s*", "", line)))
+        elif re.match(r"^[-*•]\s+", line):
+            paragraphs.append(("bullet", re.sub(r"^[-*•]\s+", "", line)))
+        elif re.match(r"^\d+[.)]\s+", line):
+            paragraphs.append(("bullet", line))
+        else:
+            paragraphs.append(("body", line))
+    if sources:
+        paragraphs.append(("heading", "Kaynaklar"))
+        for index, item in enumerate(sources[:20], 1):
+            paragraphs.append(("bullet", f"{index}. {item.title or item.url} — {item.url}" if item.url else f"{index}. {item.title}"))
+
+    # Use authored headings as slide boundaries; split long sections to keep slides readable.
+    slides = []
+    current_title = str(title or "Tekden AI Sunumu")[:100]
+    current_lines = []
+    for kind, text in paragraphs:
+        if kind == "heading" and current_lines:
+            slides.append((current_title, current_lines)); current_title = text[:100]; current_lines = []
+        elif kind == "heading":
+            current_title = text[:100]
+        else:
+            wrapped = _td_textwrap.wrap(text, width=92, break_long_words=True, break_on_hyphens=False) or [text]
+            for part in wrapped:
+                current_lines.append((kind, part))
+                if len(current_lines) >= 8:
+                    slides.append((current_title, current_lines)); current_title = str(title or "Tekden AI Sunumu")[:100]; current_lines = []
+    if current_lines or not slides:
+        slides.append((current_title, current_lines))
+    slides = slides[:30]
+
+    def para(text, bullet=False):
+        tag = '<a:pPr marL="285750" indent="-190500"><a:buChar char="•"/></a:pPr>' if bullet else '<a:pPr algn="l"><a:buNone/></a:pPr>'
+        return '<a:p>' + tag + '<a:r><a:rPr lang="tr-TR" sz="1800" dirty="0"/><a:t xml:space="preserve">' + _td_pptx_xml_escape(text) + '</a:t></a:r><a:endParaRPr lang="tr-TR" sz="1800"/></a:p>'
+
+    def slide_xml(slide_title, lines):
+        body = ''.join(para(text, kind == "bullet") for kind, text in lines[:10])
+        if not body:
+            body = para("Bu bölüm için ek içerik bulunmuyor.")
+        return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+          '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+          '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
+          '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="274320"/><a:ext cx="8229600" cy="850000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap="square"/><a:lstStyle/><a:p><a:pPr/><a:r><a:rPr lang="tr-TR" sz="2600" b="1"/><a:t>' + _td_pptx_xml_escape(slide_title) + '</a:t></a:r><a:endParaRPr lang="tr-TR" sz="2600"/></a:p></p:txBody></p:sp>'
+          '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Content"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="600000" y="1371600"/><a:ext cx="7924800" cy="4800600"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="91440" tIns="91440" rIns="91440" bIns="91440"/><a:lstStyle/>' + body + '</p:txBody></p:sp>'
+          '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>')
+
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/><Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>' + ''.join(f'<Override PartName="/ppt/slides/slide{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>' for i in range(1, len(slides)+1)) + '</Types>')
+        z.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>')
+        z.writestr("ppt/presentation.xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>' + ''.join(f'<p:sldId id="{255+i}" r:id="rId{i+1}"/>' for i in range(1, len(slides)+1)) + '</p:sldIdLst><p:sldSz cx="12192000" cy="6858000" type="screen16x9"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>')
+        z.writestr("ppt/_rels/presentation.xml.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>' + ''.join(f'<Relationship Id="rId{i+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide{i}.xml"/>' for i in range(1, len(slides)+1)) + '</Relationships>')
+        z.writestr("ppt/slideMasters/slideMaster1.xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMap accent1="1F6FEB" accent2="0F9D9A" accent3="5B6B82" accent4="D97706" accent5="7C3AED" accent6="0F172A" bg1="FFFFFF" bg2="F3F6FA" tx1="172B46" tx2="526784" hlink="0563C1" folHlink="954F72"/><p:sldLayoutIdLst><p:sldLayoutId id="1" r:id="rId1"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle/><p:bodyStyle/><p:otherStyle/></p:txStyles></p:sldMaster>')
+        z.writestr("ppt/slideMasters/_rels/slideMaster1.xml.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/></Relationships>')
+        z.writestr("ppt/slideLayouts/slideLayout1.xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank" preserve="1"><p:cSld name="Blank"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>')
+        z.writestr("ppt/slideLayouts/_rels/slideLayout1.xml.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>')
+        z.writestr("ppt/theme/theme1.xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Tekden AI"><a:themeElements><a:clrScheme name="Tekden"><a:dk1><a:srgbClr val="172B46"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="526784"/></a:dk2><a:lt2><a:srgbClr val="F3F6FA"/></a:lt2><a:accent1><a:srgbClr val="1F6FEB"/></a:accent1><a:accent2><a:srgbClr val="0F9D9A"/></a:accent2><a:accent3><a:srgbClr val="5B6B82"/></a:accent3><a:accent4><a:srgbClr val="D97706"/></a:accent4><a:accent5><a:srgbClr val="7C3AED"/></a:accent5><a:accent6><a:srgbClr val="0F172A"/></a:accent6><a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink></a:clrScheme><a:fontScheme name="Aptos"><a:majorFont><a:latin typeface="Aptos Display"/></a:majorFont><a:minorFont><a:latin typeface="Aptos"/></a:minorFont></a:fontScheme><a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>')
+        for i, (slide_title, lines) in enumerate(slides, 1):
+            z.writestr(f"ppt/slides/slide{i}.xml", slide_xml(slide_title, lines))
+            z.writestr(f"ppt/slides/_rels/slide{i}.xml.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>')
+    return out.getvalue()
+
+
+@app.post("/api/documents/pptx")
+def export_document_pptx(body: DocumentExportBody):
+    title_ascii = _td_pdf_ascii(body.title or "tekden-ai-sunum")
+    filename = re.sub(r"[^A-Za-z0-9_-]+", "_", title_ascii).strip("_")[:70] or "tekden-ai-sunum"
+    data = build_pptx_bytes(body.title, body.content, body.sources)
+    return Response(content=data, media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation", headers={
+        "Content-Disposition": f'attachment; filename="{filename}.pptx"',
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+    })
+
+
 @app.post("/api/mind/advanced-synapse")
 def mind_advanced_synapse(body: AdvancedSynapseBody, request: Request):
     """Plus-only applied workflow hub for the extended Zihin Atölyesi engines."""
@@ -4016,7 +4141,7 @@ function tdDocTitle(text){const first=String(text||'Tekden AI belgesi').split(/\
 async function tdDownloadWord(content,sources=[],title=''){const btnTitle=title||tdDocTitle(content);tdToast('Word belgesi hazırlanıyor…');try{const response=await fetch('/api/documents/docx',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:btnTitle,content:String(content||''),sources:(sources||[]).slice(0,30).map(x=>({title:String(x.title||'Kaynak').slice(0,300),url:String(x.url||'').slice(0,2000)}))})});if(!response.ok){let msg='Word belgesi oluşturulamadı.';try{const data=await response.json();msg=data.detail||msg}catch{}throw new Error(msg)}const blob=await response.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');const safe=btnTitle.toLocaleLowerCase('tr-TR').replace(/[^a-z0-9ğüşöçıİĞÜŞÖÇ]+/gi,'-').replace(/^-|-$/g,'').slice(0,65)||'tekden-ai-belge';a.href=url;a.download=safe+'.docx';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);tdToast('Word belgesi indirildi.');return true}catch(e){tdToast(e.message||'Word dışa aktarma başarısız.');return false}}
 function tdPrintPdf(content,sources=[],title='Tekden AI belgesi',preopened=null){let win=preopened;try{if(!win||win.closed)win=window.open('about:blank','_blank');}catch{}if(!win){alert('PDF penceresi açılamadı. Tarayıcı açılır pencere iznini bu site için etkinleştir.');return false;}const lines=String(content||'').replace(/\r/g,'').split('\n');let body='',inList=false,inCode=false;for(const raw of lines){const line=raw.trimEnd();if(line.trim().startsWith('```')){if(inCode){body+='</pre>';inCode=false}else{if(inList){body+='</ul>';inList=false}body+='<pre>';inCode=true}continue;}if(inCode){body+=tdHtmlEscape(line)+'\n';continue;}if(!line.trim()){if(inList){body+='</ul>';inList=false;}continue;}if(/^#{1,3}\s/.test(line)){if(inList){body+='</ul>';inList=false;}const level=Math.min(3,(line.match(/^#+/)||['#'])[0].length);body+='<h'+level+'>'+tdHtmlEscape(line.replace(/^#{1,3}\s*/,''))+'</h'+level+'>';continue;}if(/^\s*[-*•]\s+/.test(line)){if(!inList){body+='<ul>';inList=true;}body+='<li>'+tdHtmlEscape(line.replace(/^\s*[-*•]\s+/,''))+'</li>';continue;}if(inList){body+='</ul>';inList=false;}body+='<p>'+tdHtmlEscape(line).replace(/\*\*(.*?)\*\*/g,'<strong>$1</strong>').replace(/`([^`]+)`/g,'<code>$1</code>')+'</p>'; }if(inList)body+='</ul>';if(inCode)body+='</pre>';if(sources?.length){body+='<h2>Kaynaklar</h2><ol>'+sources.slice(0,30).map(x=>'<li>'+tdHtmlEscape(x.title||x.url)+' '+(String(x.url||'').startsWith('http')?'<a href="'+tdHtmlEscape(x.url)+'">'+tdHtmlEscape(x.url)+'</a>':'')+'</li>').join('')+'</ol>';}const safeTitle=tdHtmlEscape(title||tdDocTitle(content));win.document.open();win.document.write('<!doctype html><html lang="tr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+safeTitle+'</title><style>body{font:11pt/1.6 Arial,sans-serif;max-width:850px;margin:32px auto;padding:0 26px;color:#172b46}h1{font-size:22pt;border-bottom:2px solid #1683ef;padding-bottom:10px}h2{font-size:16pt;margin-top:24px}h3{font-size:13pt}p{margin:8px 0}li{margin:5px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f2f5f9;padding:12px;border-radius:8px}a{color:#075fcf}@media print{body{margin:0 auto;padding:0 12mm}a{color:#111;text-decoration:none}}</style><h1>'+safeTitle+'</h1>'+body+'</html>');win.document.close();setTimeout(()=>{try{win.focus();win.print()}catch(e){}},450);tdToast('Yazdır penceresi açıldı. Hedef olarak “PDF olarak kaydet” seç.');return true;}
 function tdDetectDocumentRequest(text){const t=String(text||'').toLocaleLowerCase('tr-TR');const action=/(oluştur|olustur|hazırla|hazirla|indir|dönüştür|donustur|çevir|cevir|dosyaya aktar|çıktı al|cikti al|export|kaydet|hazirlayabilir misin|hazırlayabilir misin|olarak ver|\bver\b|\byap\b)/.test(t);if(!action)return null;if(/\b(pdf)\b/.test(t)||/pdf'ye|pdf ye|pdf olarak/.test(t))return {format:'pdf',title:'Tekden AI PDF Belgesi'};if(/\b(word|docx|doc)\b/.test(t)||/word dosyası|word belgesi/.test(t))return {format:'docx',title:'Tekden AI Word Belgesi'};if(/dosya olarak|belge dosyası|rapor dosyası/.test(t)||(/(rapor|ödev|odev|sözleşme|sozlesme|dilekçe|dilekce|proje teklifi|iş planı|is plani|tutanak|kılavuz|kilavuz)/.test(t)&&/(oluştur|olustur|hazırla|hazirla|yaz|düzenle|duzenle|çıkar|cikar|hazirlayabilir|hazırlayabilir)/.test(t)))return {format:'docx',title:'Tekden AI Belgesi'};return null;}
-const tdOriginalBubble=bubble;bubble=function(role,content,sources=[]){const node=tdOriginalBubble(role,content,sources);if(role==='assistant'){tdLastAssistant=String(content||'');const tools=document.createElement('div');tools.className='tdBubbleTools';const copy=document.createElement('button');copy.className='secondary';copy.textContent='Kopyala';copy.onclick=async()=>{try{await navigator.clipboard.writeText(String(content));tdToast('Yanıt kopyalandı.')}catch{const ta=document.createElement('textarea');ta.value=String(content);document.body.appendChild(ta);ta.select();document.execCommand('copy');ta.remove();tdToast('Yanıt kopyalandı.')}};const save=document.createElement('button');save.className='secondary';save.textContent='🔖 Kaydet';save.onclick=async()=>{if(!user){alert('Yanıtı hesabında saklamak için giriş yap.');return}const title=(String(content).split('\n').find(x=>x.trim())||'Kaydedilen yanıt').slice(0,150);try{await api('/api/bookmarks',{method:'POST',body:JSON.stringify({title,content:String(content),chat_id:chatId||null})});tdToast('Yanıt kaydedildi.');tdLoadBookmarks()}catch(e){alert(e.message)}};const good=document.createElement('button');good.className='td-response-rating';good.textContent='👍 Faydalı';good.onclick=()=>api('/api/response-rating',{method:'POST',body:JSON.stringify({rating:1,context:location.pathname})}).then(()=>tdToast('Geri bildirimin için teşekkürler.')).catch(()=>tdToast('Puan kaydedilemedi.'));const bad=document.createElement('button');bad.className='td-response-rating';bad.textContent='👎 Geliştir';bad.onclick=()=>api('/api/response-rating',{method:'POST',body:JSON.stringify({rating:-1,context:location.pathname})}).then(()=>tdToast('Geri bildirimin için teşekkürler.')).catch(()=>tdToast('Puan kaydedilemedi.'));const note=document.createElement('button');note.className='secondary';note.textContent='📝 Nota dönüştür';note.onclick=()=>{tdOpenTools();$('tdNoteTitle').value=(String(content).split('\n').find(x=>x.trim())||'Yanıt notu').slice(0,120);$('tdNoteContent').value=String(content).slice(0,12000)};const word=document.createElement('button');word.className='secondary';word.textContent='📝 Word';word.title='Yanıtı düzenlenebilir Word dosyası olarak indir';word.onclick=()=>tdDownloadWord(String(content),sources);const pdf=document.createElement('button');pdf.className='secondary';pdf.textContent='📄 PDF';pdf.title='Yanıtı yazdırma penceresinde PDF olarak kaydet';pdf.onclick=()=>tdPrintPdf(String(content),sources,tdDocTitle(content));window.tdLastAssistant=String(content||'');window.tdLastAssistantSources=Array.isArray(sources)?sources:[];tools.append(copy,save,good,bad,note,word,pdf);node.appendChild(tools)}return node};
+const tdOriginalBubble=bubble;bubble=function(role,content,sources=[]){const node=tdOriginalBubble(role,content,sources);if(role==='assistant'){tdLastAssistant=String(content||'');const tools=document.createElement('div');tools.className='tdBubbleTools';const copy=document.createElement('button');copy.className='secondary';copy.textContent='Kopyala';copy.onclick=async()=>{try{await navigator.clipboard.writeText(String(content));tdToast('Yanıt kopyalandı.')}catch{const ta=document.createElement('textarea');ta.value=String(content);document.body.appendChild(ta);ta.select();document.execCommand('copy');ta.remove();tdToast('Yanıt kopyalandı.')}};const save=document.createElement('button');save.className='secondary';save.textContent='🔖 Kaydet';save.onclick=async()=>{if(!user){alert('Yanıtı hesabında saklamak için giriş yap.');return}const title=(String(content).split('\n').find(x=>x.trim())||'Kaydedilen yanıt').slice(0,150);try{await api('/api/bookmarks',{method:'POST',body:JSON.stringify({title,content:String(content),chat_id:chatId||null})});tdToast('Yanıt kaydedildi.');tdLoadBookmarks()}catch(e){alert(e.message)}};const good=document.createElement('button');good.className='td-response-rating';good.textContent='👍 Faydalı';good.onclick=()=>api('/api/response-rating',{method:'POST',body:JSON.stringify({rating:1,context:location.pathname})}).then(()=>tdToast('Geri bildirimin için teşekkürler.')).catch(()=>tdToast('Puan kaydedilemedi.'));const bad=document.createElement('button');bad.className='td-response-rating';bad.textContent='👎 Geliştir';bad.onclick=()=>api('/api/response-rating',{method:'POST',body:JSON.stringify({rating:-1,context:location.pathname})}).then(()=>tdToast('Geri bildirimin için teşekkürler.')).catch(()=>tdToast('Puan kaydedilemedi.'));const note=document.createElement('button');note.className='secondary';note.textContent='📝 Nota dönüştür';note.onclick=()=>{tdOpenTools();$('tdNoteTitle').value=(String(content).split('\n').find(x=>x.trim())||'Yanıt notu').slice(0,120);$('tdNoteContent').value=String(content).slice(0,12000)};window.tdLastAssistant=String(content||'');window.tdLastAssistantSources=Array.isArray(sources)?sources:[];tools.append(copy,save,good,bad,note);node.appendChild(tools)}return node};
 // Keyboard-first workflow and safe modal close handling.
 document.addEventListener('keydown',e=>{const mod=e.ctrlKey||e.metaKey;if(mod&&e.key.toLowerCase()==='k'){e.preventDefault();tdBack.style.display==='flex'?tdCloseTools():tdOpenTools()}if(mod&&e.key==='Enter'){e.preventDefault();if($('prompt').value.trim())send()}if(mod&&e.shiftKey&&e.key.toLowerCase()==='n'){e.preventDefault();newChat()}if(e.key==='Escape'){tdCloseTools()}});
 // Drag-and-drop files onto the chat area, with the same 12 MB safety limit as the picker.
@@ -8212,6 +8337,9 @@ async function tdDownloadWord(content,sources=[],title=''){
 async function tdDownloadPdf(content,sources=[],title=''){
  return tdHomeExportRequest('/api/documents/pdf',content,sources,title||tdDocTitle(content),'pdf');
 }
+async function tdDownloadPptx(content,sources=[],title=''){
+ return tdHomeExportRequest('/api/documents/pptx',content,sources,title||tdDocTitle(content),'pptx');
+}
 function tdPrintPdf(content,sources=[],title=''){
  // Backward-compatible name used by the existing mobile tools menu.
  return tdDownloadPdf(content,sources,title);
@@ -8228,8 +8356,9 @@ function tdDownloadText(content,title='Tekden AI Belgesi',extension='txt'){
 function tdDetectDocumentRequest(text){
  const t=String(text||'').toLocaleLowerCase('tr-TR');
  const hasAction=/(oluştur|olustur|hazırla|hazirla|indir|dönüştür|donustur|çevir|cevir|dosyaya aktar|çıktı al|cikti al|export|kaydet|hazırla|hazirlayabilir|hazırlayabilir|yaz|üret|uret|ver|yap)/.test(t);
- const asksFile=/(dosya|belge|doküman|dokuman|rapor|pdf|word|docx|\.txt|\.md|\.json|\.html|\.csv)/.test(t);
+ const asksFile=/(dosya|belge|doküman|dokuman|rapor|pdf|word|docx|powerpoint|power point|pptx|sunum|slayt|\.txt|\.md|\.json|\.html|\.csv)/.test(t);
  if(!hasAction||!asksFile)return null;
+ if(/\b(powerpoint|power point|pptx|sunum|slayt)\b|\.pptx\b/.test(t))return {format:'pptx',title:'Tekden AI Sunumu'};
  if(/\bpdf\b|\.pdf\b|pdf'ye|pdf ye|pdf olarak/.test(t))return {format:'pdf',title:'Tekden AI PDF Belgesi'};
  if(/\b(word|docx|doc)\b|\.docx?\b|word dosyası|word belgesi/.test(t))return {format:'docx',title:'Tekden AI Word Belgesi'};
  if(/\bjson\b|\.json\b/.test(t))return {format:'json',title:'Tekden AI JSON Belgesi'};
@@ -8243,14 +8372,14 @@ function tdDetectDocumentRequest(text){
 async function send(){
  const text=$('prompt').value.trim();const file=selectedFile;if(!text&&!file)return;
  const sentWithSearch=!!forceSearch;
- const docIntent=(!file&&!looksLikeGameRequest(text)&&!looksLikeImageRequest(text))?tdDetectDocumentRequest(text):null;
+ const docIntent=(!looksLikeGameRequest(text)&&!looksLikeImageRequest(text))?tdDetectDocumentRequest(text):null;
  $('prompt').value='';const outgoingBubble=bubble('user',(text||'Ekli dosyayı analiz et.')+(file?'\n📎 '+file.name:''));
  setStatus(file?'Dosya analiz ediliyor…':looksLikeImageRequest(text)?'İstenen görsel oluşturuluyor…':(forceSearch?'Derin web araması yapılıyor…':'Yanıt hazırlanıyor…'));$('sendBtn').disabled=true;
  try{
-  if(file){const answer=await analyzeAttachment(text,file);bubble('assistant',answer);if(user){try{const saved=await api('/api/save-analysis',{method:'POST',body:JSON.stringify({question:text||'Ekli dosyayı analiz et.',answer,filename:file.name,chat_id:chatId})});if(saved.chat_id)chatId=saved.chat_id;loadChats()}catch(saveError){console.warn('Dosya analizi geçmişe kaydedilemedi',saveError)}}else {guestHistory.push({role:'user',content:(text||'Ekli dosyayı analiz et.')+' [Dosya: '+file.name+']'},{role:'assistant',content:answer});guestHistory=guestHistory.slice(-32);saveGuestHistory()}selectedFile=null;$('fileInput').value='';$('fileName').textContent='';$('fileName').hidden=true;setStatus('Dosya analizi tamamlandı');}
+  if(file){const answer=await analyzeAttachment(text,file);bubble('assistant',answer);if(docIntent?.format==='pdf'){await tdDownloadPdf(answer,[],docIntent.title+' - '+tdDocTitle(file.name));}else if(docIntent?.format==='docx'){await tdDownloadWord(answer,[],docIntent.title+' - '+tdDocTitle(file.name));}else if(docIntent?.format==='pptx'){await tdDownloadPptx(answer,[],docIntent.title+' - '+tdDocTitle(file.name));}else if(['txt','md','json','html','csv'].includes(docIntent?.format)){tdDownloadText(answer,docIntent.title,docIntent.format);}if(user){try{const saved=await api('/api/save-analysis',{method:'POST',body:JSON.stringify({question:text||'Ekli dosyayı analiz et.',answer,filename:file.name,chat_id:chatId})});if(saved.chat_id)chatId=saved.chat_id;loadChats()}catch(saveError){console.warn('Dosya analizi geçmişe kaydedilemedi',saveError)}}else {guestHistory.push({role:'user',content:(text||'Ekli dosyayı analiz et.')+' [Dosya: '+file.name+']'},{role:'assistant',content:answer});guestHistory=guestHistory.slice(-32);saveGuestHistory()}selectedFile=null;$('fileInput').value='';$('fileName').textContent='';$('fileName').hidden=true;setStatus(docIntent?'Dosya analizi tamamlandı; istenen belge hazırlandı.':'Dosya analizi tamamlandı');}
   else if(looksLikeGameRequest(text)){const game=await api('/api/game',{method:'POST',body:JSON.stringify({prompt:text})});gameBubble(game.html);if(!user){guestHistory.push({role:'user',content:text},{role:'assistant',content:'İsteğine göre oynanabilir bir oyun oluşturuldu.'});guestHistory=guestHistory.slice(-32);saveGuestHistory()}setStatus('Oyun hazır');}
   else if(looksLikeImageRequest(text)){await createAndShowImage(text);if(!user){guestHistory.push({role:'user',content:text},{role:'assistant',content:'İstenen görsel oluşturuldu. İstek: '+text});guestHistory=guestHistory.slice(-32);saveGuestHistory()}setStatus('Görsel hazır');}
-  else {if(typeof window.tkRefreshSensorFocus==='function')window.tkRefreshSensorFocus();const streamNode=bubble('assistant','');const streamContent=streamNode.querySelector('.bubble-content');let streamPartial='';setStatus(deepThink?'Tekden AI isteğini daha kapsamlı değerlendiriyor…':'Tekden AI yanıtı hazırlıyor…');const gmailAccess=!!$('tdGmailUse')?.checked;const localFilesContext=String(window.tdLocalFilesContextV48||'').slice(0,60000);const d=await apiChatStream('/api/chat',{method:'POST',body:JSON.stringify({message:text,chat_id:chatId,guest_history:guestHistory,force_search:forceSearch,deep_think:deepThink,gmail_access:gmailAccess,gmail_query:$('tdGmailQuery')?.value.trim()||'',local_files_context:localFilesContext,stream:true,focus_state:window.tkFocusState||'neutral',sensor_context:window.tkSensorContext||'none'})},value=>{streamPartial=value;streamContent.textContent=value;$('messages').scrollTop=$('messages').scrollHeight});if($('tdGmailUse'))$('tdGmailUse').checked=false;if(localFilesContext){window.tdLocalFilesContextV48='';const localStatus=$('tdDeviceFilesStatus');if(localStatus)localStatus.textContent='Seçilen belgeler bu mesajda kullanıldı. Tekrar kullanmak için yeniden seç.';}const finalAssistantText=cleanAnswer(d.answer||streamPartial);streamContent.textContent=finalAssistantText;const shouldSpeakReply=!!(speakNext||voiceMode);speakNext=false;voiceMode=false;if(shouldSpeakReply&&finalAssistantText){await tdPlayVoiceResponse(finalAssistantText);}if(d.sources?.length){const src=document.createElement('details');src.className='sources td-source-footer';const sm=document.createElement('summary');sm.textContent='Kaynakça · '+d.sources.length+' kaynak';src.appendChild(sm);const ol=document.createElement('ol');d.sources.slice(0,8).forEach(x=>{const li=document.createElement('li'),a=document.createElement('a');a.href=x.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent=x.title||x.url;li.appendChild(a);ol.appendChild(li)});src.appendChild(ol);streamNode.appendChild(src)}if(d.chat_id)chatId=d.chat_id;if(docIntent?.format==='docx'){await tdDownloadWord(d.answer,d.sources||[],docIntent.title)}else if(docIntent?.format==='pdf'){await tdDownloadPdf(d.answer,d.sources||[],docIntent.title)}else if(['txt','md','json','html','csv'].includes(docIntent?.format)){tdDownloadText(d.answer,docIntent.title,docIntent.format)}if(!user){guestHistory.push({role:'user',content:text},{role:'assistant',content:d.answer});guestHistory=guestHistory.slice(-32);saveGuestHistory()}if(d.saved===false){setStatus(d.save_error||'UYARI: Bu mesaj Supabase’e kaydedilmedi.');console.error('Tekden AI chat save_status:',d.save_status||'guest-not-saved')}else if(user){try{await window.loadChats()}catch(historyError){console.warn('Sohbet geçmişi yenilenemedi:',historyError);setStatus('Yanıt hazır; sohbet geçmişi yenilenemedi. Sol menüden tekrar deneyebilirsin.')}}if(d.epistemic_check?.performed)setStatus('İkinci doğruluk denetimi tamamlandı'+(d.sources?.length?' · kaynaklar da incelendi':' · mantık ve belirsizlikler kontrol edildi'));else if(d.epistemic_check?.mode==='audit_unavailable')setStatus('Yanıt hazır; ikinci doğruluk denetimi yapılamadı');else if(d.saved===true)setStatus('Mesaj Supabase’e kaydedildi');else if(d.sources?.length)setStatus('Kaynaklarla yanıtlandı');else if(d.search_failed)setStatus('Web araması denendi ancak sağlayıcı sonuç döndürmedi. TAVILY_API_KEY ayarını ve arama sağlayıcısı erişimini kontrol et.');else setStatus('Tamamlandı');}
+  else {if(typeof window.tkRefreshSensorFocus==='function')window.tkRefreshSensorFocus();const streamNode=bubble('assistant','');const streamContent=streamNode.querySelector('.bubble-content');let streamPartial='';setStatus(deepThink?'Tekden AI isteğini daha kapsamlı değerlendiriyor…':'Tekden AI yanıtı hazırlıyor…');const gmailAccess=!!$('tdGmailUse')?.checked;const localFilesContext=String(window.tdLocalFilesContextV48||'').slice(0,60000);const d=await apiChatStream('/api/chat',{method:'POST',body:JSON.stringify({message:text,chat_id:chatId,guest_history:guestHistory,force_search:forceSearch,deep_think:deepThink,gmail_access:gmailAccess,gmail_query:$('tdGmailQuery')?.value.trim()||'',local_files_context:localFilesContext,stream:true,focus_state:window.tkFocusState||'neutral',sensor_context:window.tkSensorContext||'none'})},value=>{streamPartial=value;streamContent.textContent=value;$('messages').scrollTop=$('messages').scrollHeight});if($('tdGmailUse'))$('tdGmailUse').checked=false;if(localFilesContext){window.tdLocalFilesContextV48='';const localStatus=$('tdDeviceFilesStatus');if(localStatus)localStatus.textContent='Seçilen belgeler bu mesajda kullanıldı. Tekrar kullanmak için yeniden seç.';}const finalAssistantText=cleanAnswer(d.answer||streamPartial);streamContent.textContent=finalAssistantText;const shouldSpeakReply=!!(speakNext||voiceMode);speakNext=false;voiceMode=false;if(shouldSpeakReply&&finalAssistantText){await tdPlayVoiceResponse(finalAssistantText);}if(d.sources?.length){const src=document.createElement('details');src.className='sources td-source-footer';const sm=document.createElement('summary');sm.textContent='Kaynakça · '+d.sources.length+' kaynak';src.appendChild(sm);const ol=document.createElement('ol');d.sources.slice(0,8).forEach(x=>{const li=document.createElement('li'),a=document.createElement('a');a.href=x.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent=x.title||x.url;li.appendChild(a);ol.appendChild(li)});src.appendChild(ol);streamNode.appendChild(src)}if(d.chat_id)chatId=d.chat_id;if(docIntent?.format==='docx'){await tdDownloadWord(d.answer,d.sources||[],docIntent.title)}else if(docIntent?.format==='pdf'){await tdDownloadPdf(d.answer,d.sources||[],docIntent.title)}else if(docIntent?.format==='pptx'){await tdDownloadPptx(d.answer,d.sources||[],docIntent.title)}else if(['txt','md','json','html','csv'].includes(docIntent?.format)){tdDownloadText(d.answer,docIntent.title,docIntent.format)}if(!user){guestHistory.push({role:'user',content:text},{role:'assistant',content:d.answer});guestHistory=guestHistory.slice(-32);saveGuestHistory()}if(d.saved===false){setStatus(d.save_error||'UYARI: Bu mesaj Supabase’e kaydedilmedi.');console.error('Tekden AI chat save_status:',d.save_status||'guest-not-saved')}else if(user){try{await window.loadChats()}catch(historyError){console.warn('Sohbet geçmişi yenilenemedi:',historyError);setStatus('Yanıt hazır; sohbet geçmişi yenilenemedi. Sol menüden tekrar deneyebilirsin.')}}if(d.epistemic_check?.performed)setStatus('İkinci doğruluk denetimi tamamlandı'+(d.sources?.length?' · kaynaklar da incelendi':' · mantık ve belirsizlikler kontrol edildi'));else if(d.epistemic_check?.mode==='audit_unavailable')setStatus('Yanıt hazır; ikinci doğruluk denetimi yapılamadı');else if(d.saved===true)setStatus('Mesaj Supabase’e kaydedildi');else if(d.sources?.length)setStatus('Kaynaklarla yanıtlandı');else if(d.search_failed)setStatus('Web araması denendi ancak sağlayıcı sonuç döndürmedi. TAVILY_API_KEY ayarını ve arama sağlayıcısı erişimini kontrol et.');else setStatus('Tamamlandı');}
   if($('prompt').value.trim()===text.trim())$('prompt').value='';
  }catch(e){
   // A broken stream can still leave useful partial text visible; retain it.
@@ -13868,8 +13997,8 @@ async function loadSummary(){
  $('controlSummary').textContent=JSON.stringify(d,null,2);
 }
 async function loadAssets(){
- const id=$('studioProject').value;const d=await api('/api/plus/assets'+(id?'?project_id='+encodeURIComponent(id):''));
- $('assetList').innerHTML=(d.items||[]).map(a=>`<div class="item"><strong>#${a.id} · ${esc(a.title)} <span class="badge">${esc(a.kind)}</span></strong><small>${esc(a.mime_type)} · ${a.source_url?'<a href="'+esc(a.source_url)+'" target="_blank" rel="noopener">Kaynağı aç</a>':'Kayıtlı içerik'}</small><div class="row"><button class="secondary" onclick="openAsset(${a.id})">Aç / gör</button><button class="secondary" onclick="copyAssetId(${a.id})">ID kopyala</button></div></div>`).join('')||'<div class="item">Bu proje için varlık yok.</div>';
+ const id=$('studioProject').value;try{const d=await api('/api/plus/assets'+(id?'?project_id='+encodeURIComponent(id):''));
+ $('assetList').innerHTML=(d.items||[]).map(a=>`<div class="item"><strong>#${a.id} · ${esc(a.title)} <span class="badge">${esc(a.kind)}</span></strong><small>${esc(a.mime_type)} · ${a.source_url?'<a href="'+esc(a.source_url)+'" target="_blank" rel="noopener">Kaynağı aç</a>':'Kayıtlı içerik'}</small><div class="row"><button class="secondary" onclick="openAsset(${a.id})">Aç / gör</button><button class="secondary" onclick="copyAssetId(${a.id})">ID kopyala</button></div></div>`).join('')||'<div class="item">Bu proje için varlık yok.</div>';}catch(e){$('assetList').textContent='Varlıklar yüklenemedi: '+e.message;throw e;}
 }
 window.openAsset=async id=>{try{const d=await api('/api/plus/assets/'+id);const a=d.asset;if(a.kind==='image'&&a.content.startsWith('data:image/'))$('studioResult').innerHTML='<img alt="Kaydedilen görsel" style="max-width:100%;border-radius:12px" src="'+a.content+'">';else $('studioResult').textContent=a.content||a.source_url||'İçerik boş.';}catch(e){alert(e.message)}};
 window.copyAssetId=id=>{navigator.clipboard?.writeText(String(id));$('shareAssetId').value=id;};
@@ -13950,7 +14079,7 @@ $('teacherStart').onclick=async()=>{const b=$('teacherStart');b.disabled=true;$(
  await loadTeacherProgress();
  }catch(e){$('teacherLesson').textContent=e.message;}finally{b.disabled=false;}};
 $('teacherSubmit').onclick=async()=>{try{const d=await api('/api/plus/teacher/answer',{method:'POST',body:JSON.stringify({session_id:Number($('teacherSession').value),answer:$('teacherAnswer').value})});$('teacherFeedback').textContent=JSON.stringify(d.feedback,null,2)+'\nOrtalama puan: '+d.average_score+' · Yanıtlanan: '+d.answered;$('teacherAnswer').value='';await loadTeacherProgress();}catch(e){$('teacherFeedback').textContent=e.message;}};
-async function loadTeacherProgress(){try{const d=await api('/api/plus/teacher/progress');$('teacherProgress').innerHTML=(d.items||[]).map(x=>`<div class="item"><strong>${esc(x.topic)}</strong><small>${esc(x.level)} · ortalama ${x.score}/100 · ${x.answered} yanıt</small></div>`).join('')||'Henüz öğrenme kaydı yok.';}catch(e){}}
+async function loadTeacherProgress(){try{const d=await api('/api/plus/teacher/progress');$('teacherProgress').innerHTML=(d.items||[]).map(x=>`<div class="item"><strong>${esc(x.topic)}</strong><small>${esc(x.level)} · ortalama ${x.score}/100 · ${x.answered} yanıt</small></div>`).join('')||'Henüz öğrenme kaydı yok.';}catch(e){$('teacherProgress').textContent='Öğrenme ilerlemesi yüklenemedi: '+e.message;throw e;}}
 
 $('dataFileRun').onclick=async()=>{const f=$('dataFile').files[0];if(!f){alert('CSV veya XLSX dosyası seç.');return;}if(f.size>8*1024*1024){alert('Dosya 8 MB sınırını aşıyor.');return;}const btn=$('dataFileRun');btn.disabled=true;$('dataResult').textContent='Dosya okunuyor ve analiz ediliyor...';try{const bytes=new Uint8Array(await f.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=0x8000)binary+=String.fromCharCode(...bytes.subarray(i,i+0x8000));const d=await api('/api/plus/data/analyze-file',{method:'POST',body:JSON.stringify({filename:f.name,title:$('dataTitle').value||f.name,content_base64:btoa(binary),project_id:$('dataProject').value?Number($('dataProject').value):null})});$('dataResult').textContent='İstatistik özeti:\n'+JSON.stringify(d.summary,null,2)+'\n\nAnalist yorumu:\n'+d.insights;await loadAssets();await loadSummary();}catch(e){$('dataResult').textContent=e.message;}finally{btn.disabled=false;}};
 $('dataRun').onclick=async()=>{const b=$('dataRun');b.disabled=true;$('dataResult').textContent='Tablo istatistikleri hesaplanıyor...';try{
@@ -13974,7 +14103,7 @@ window.taskDelete=async id=>{if(!confirm('Görevi silmek istiyor musun?'))return
 
 $('controlDelete').onclick=async()=>{const scope=$('controlScope').value,confirmation=$('controlConfirm').value;if(confirmation!=='SİL'){alert('Onay için SİL yaz.');return;}if(!confirm('Seçilen Plus verileri kalıcı olarak silinecek. Devam edilsin mi?'))return;try{const d=await api('/api/plus/control/delete',{method:'POST',body:JSON.stringify({scope,confirmation})});$('controlStatus').textContent='Silme tamamlandı: '+d.deleted_scopes;$('controlConfirm').value='';await loadProjects();await loadSummary();await loadAssets();await loadTasks();await loadVault();}catch(e){$('controlStatus').textContent=e.message;}};
 
-(async()=>{try{const tasks=[loadProjects(),loadSummary(),loadAssets(),loadTasks(),loadVault(),loadTeacherProgress()];const results=await Promise.allSettled(tasks);const failed=results.filter(x=>x.status==='rejected');if(failed.length){const n=document.createElement('div');n.style.cssText='padding:10px 14px;margin:8px 0;border:1px solid #f2d28c;border-radius:12px;background:#fff8e7;color:#765212;font:13px system-ui';n.textContent=failed.length+' çalışma alanı bölümü geç yükleniyor. Sayfayı kapatmadan ilgili bölümü yenileyebilirsin.';document.querySelector('.shell')?.prepend(n);}}catch(e){document.body.insertAdjacentHTML('afterbegin','<div style="padding:15px;background:#fee;color:#900">Çalışma alanı yüklenemedi: '+esc(e.message)+'</div>');}})();
+(async()=>{const failures=[];const jobs=[['Projeler',loadProjects],['Özet',loadSummary],['Varlıklar',loadAssets],['Görevler',loadTasks],['Bilgi Kasası',loadVault],['Öğrenme ilerlemesi',loadTeacherProgress]];await Promise.all(jobs.map(async([name,fn])=>{try{await fn()}catch(e){failures.push(name+': '+e.message)}}));try{const health=await api('/api/plus/diagnostics/v50');if(!health.ok)failures.push('Eksik veritabanı tabloları: '+health.missing_tables.join(', '));}catch(e){failures.push('Tanılama: '+e.message)}const old=document.getElementById('tdWorkspaceHealthV50');if(old)old.remove();if(failures.length){const n=document.createElement('div');n.id='tdWorkspaceHealthV50';n.style.cssText='padding:10px 14px;margin:8px 0;border:1px solid #f2d28c;border-radius:12px;background:#fff8e7;color:#765212;font:13px system-ui;white-space:pre-wrap';n.textContent='Bazı çalışma alanı bölümleri yüklenemedi:\n• '+failures.join('\n• ');document.querySelector('.shell')?.prepend(n);}})();
 </script></body></html>"""
 
 
@@ -13997,6 +14126,28 @@ def td_plus_workspace_page(request: Request):
     )
 
 
+
+
+@app.get("/api/plus/diagnostics/v50", include_in_schema=False)
+def td_plus_workspace_diagnostics_v50(request: Request):
+    user = _td_plus_user(request)
+    required = ("plus_projects", "plus_assets", "plus_vault_documents", "plus_tasks", "plus_voice_sessions", "plus_learning_sessions")
+    tables = {}
+    try:
+        with db() as conn:
+            for table in required:
+                row = conn.execute("SELECT to_regclass(%s) AS name", ("public." + table,)).fetchone()
+                tables[table] = bool(row and row.get("name"))
+    except Exception as exc:
+        print("[Tekden AI Plus] Workspace tanılama hatası:", type(exc).__name__)
+        raise HTTPException(503, "Plus Workspace veritabanı kontrolü yapılamadı. Sunucu kayıtlarını kontrol et.")
+    return {
+        "ok": all(tables.values()),
+        "plan": normalize_plan_name(user.get("plan")),
+        "tables": tables,
+        "missing_tables": [name for name, present in tables.items() if not present],
+        "secrets_exposed": False,
+    }
 
 
 @app.middleware("http")
@@ -16116,7 +16267,7 @@ def td_groq_chat_v20(messages):
             json={
                 "model": GROQ_MODEL,
                 "messages": prepared,
-                "max_tokens": 700,
+                "max_tokens": 4096,
                 "stream": False,
             },
             timeout=(5, 35),
@@ -17623,6 +17774,34 @@ def td_gmail_fetch_context_v48(user, query=""):
         raise HTTPException(502, "Gmail postaları okunurken beklenmeyen bir hata oluştu.")
 
 
+@app.get("/api/health/gmail-v50", include_in_schema=False)
+def td_gmail_health_v50():
+    client_id, client_secret, redirect_uri = _td_google_oauth_config_v48()
+    try:
+        from cryptography.fernet import Fernet as _FernetCheck
+        crypto_available = bool(SESSION_SECRET and len(SESSION_SECRET) >= 32)
+    except Exception:
+        crypto_available = False
+    table_available = False
+    if DATABASE_URL:
+        try:
+            with db() as conn:
+                row = conn.execute("SELECT to_regclass('public.user_integrations') AS name").fetchone()
+                table_available = bool(row and row.get("name"))
+        except Exception:
+            table_available = False
+    return {
+        "ok": bool(client_id and client_secret and crypto_available and table_available),
+        "oauth_client_configured": bool(client_id and client_secret),
+        "redirect_uri_configured": bool(redirect_uri),
+        "token_encryption_available": crypto_available,
+        "integration_table_available": table_available,
+        "gmail_scope": GOOGLE_GMAIL_SCOPE_V48,
+        "mail_actions": "read_only",
+        "secrets_exposed": False,
+    }
+
+
 @app.get("/api/integrations/gmail/status", include_in_schema=False)
 def td_gmail_status_v48(request: Request):
     user = require_user(request)
@@ -18093,5 +18272,101 @@ def td_version_v49():
         "automatic_search_detection_extended": True,
         "deep_think_keepalive_events": True,
         "second_extra_plus_account_slot": True,
+        "env_and_requirements_files_modified": False,
+    }
+
+
+# =============================================================================
+# TEKDEN AI V50 — GMAIL READINESS, SEARCH QUALITY, PLUS WORKSPACE DIAGNOSTICS,
+# THIRD EXTRA PLUS SLOT, COMPLETE DOCUMENT EXPORTS AND LONG-ANSWER RELIABILITY
+# Additive patch on V49. Existing AdSense ads.txt, SEO, plans and integrations remain.
+# =============================================================================
+TD_V50_BUILD = "2026-12-06-v50-gmail-plus3-workspace-search-documents-stream-reliability"
+
+_TD_V49_WEB_SEARCH = web_search
+_TD_V49_SHOULD_SEARCH = should_search
+
+def should_search(text: str) -> bool:
+    """Expand automatic retrieval for current, time-sensitive and explicitly requested facts."""
+    normalized = re.sub(r"\s+", " ", str(text or "").strip().lower())
+    if any(term in normalized for term in (
+        "internete bakma", "web'de arama yapma", "webde arama yapma",
+        "arama yapma", "kaynak kullanma", "internetten arama yapma",
+    )):
+        return False
+    cues = (
+        "şu an", "su an", "bugün", "bugun", "bu hafta", "bu ay", "son durum",
+        "en son", "son dakika", "güncel", "guncel", "2026 yılında", "2026 yilinda",
+        "haberleri", "haberler", "fiyatı", "fiyati", "kaç para", "kac para",
+        "açık mı", "acik mi", "yayında mı", "yayinda mi", "halen geçerli mi",
+        "internetten araştır", "internetten arastir", "webde ara", "google'da ara",
+        "google da ara", "kaynaklarıyla", "kaynaklariyla", "kaynak göster", "kaynak goster",
+    )
+    if any(cue in normalized for cue in cues):
+        return True
+    return _TD_V49_SHOULD_SEARCH(text)
+
+
+def _td_search_rank_v50(query, results):
+    """Rank retrieved pages by meaningful query-term overlap; preserve all if no score signal."""
+    stop = {"nedir", "nasıl", "nasil", "hakkında", "hakkinda", "araştır", "arastir", "araştırma", "arastirma", "güncel", "kaynak", "kaynakları", "ile", "ve", "bir", "bu", "şu", "icin", "için", "lütfen", "lutfen", "bana", "detaylı", "detayli", "özetle", "ozetle"}
+    terms = [x for x in re.findall(r"[\wçğıöşüÇĞİÖŞÜ]{3,}", str(query or "").lower()) if x not in stop]
+    if not terms or not results:
+        return results
+    ranked = []
+    for index, item in enumerate(results):
+        haystack = (str(item.get("title") or "") + " " + str(item.get("snippet") or "")).lower()
+        hits = sum(1 for term in set(terms) if term in haystack)
+        score = hits / max(1, min(len(set(terms)), 8))
+        ranked.append((score, -index, item))
+    ranked.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    # If every result is a weak match, do not silently discard useful search-engine output.
+    if ranked and ranked[0][0] <= 0:
+        return results
+    return [row[2] for row in ranked]
+
+
+def web_search(query: str):
+    results = _TD_V49_WEB_SEARCH(query)
+    ranked = _td_search_rank_v50(query, results)
+    _TD_SEARCH_DIAGNOSTICS_V49["last_result_count"] = len(ranked or [])
+    return ranked
+
+
+@app.get("/api/health/search-v50", include_in_schema=False)
+def td_search_health_v50():
+    base = td_search_health_v49()
+    base.update({"build": TD_V50_BUILD, "query_relevance_ranking": True, "tavily_and_fallback_chain": True})
+    return base
+
+
+@app.get("/api/owner/diagnostics/search-v50", include_in_schema=False)
+def td_owner_search_diagnostic_v50(request: Request, q: str = "Tekden AI web araması"):
+    user = current_user(request)
+    if not is_owner_account(user):
+        raise HTTPException(403, "Bu tanılama yalnızca site sahibine açıktır.")
+    query = str(q or "").strip()[:180] or "Tekden AI web araması"
+    results = web_search(query)
+    return {
+        "ok": bool(results), "provider": _TD_SEARCH_DIAGNOSTICS_V49.get("last_provider"),
+        "status": _TD_SEARCH_DIAGNOSTICS_V49.get("last_status"),
+        "result_count": len(results), "results": [{"title": x.get("title", ""), "url": x.get("url", ""), "snippet": x.get("snippet", "")[:500]} for x in results[:8]],
+        "secrets_exposed": False,
+    }
+
+
+@app.get("/api/version-v50", include_in_schema=False)
+def td_version_v50():
+    return {
+        "app": APP_NAME, "build": TD_V50_BUILD,
+        "v49_search_and_deep_think_preserved": True,
+        "gmail_readonly_oauth_routes_preserved": True,
+        "third_extra_plus_account_slot": True,
+        "plus_workspace_diagnostics": True,
+        "pdf_docx_and_pptx_on_explicit_request": True,
+        "no_always_visible_word_pdf_buttons": True,
+        "longer_output_limits_and_length_continuation": True,
+        "ads_txt_route_preserved": True,
+        "ads_txt_publisher_id_unchanged": True,
         "env_and_requirements_files_modified": False,
     }
