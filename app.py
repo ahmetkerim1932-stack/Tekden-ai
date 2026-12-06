@@ -32,6 +32,8 @@ EXTRA_PLUS_USERNAME = os.getenv("EXTRA_PLUS_USERNAME", "").strip()
 EXTRA_PLUS_PASSWORD = os.getenv("EXTRA_PLUS_PASSWORD", "").strip()
 EXTRA_PLUS_2_USERNAME = os.getenv("EXTRA_PLUS_2_USERNAME", "").strip()
 EXTRA_PLUS_2_PASSWORD = os.getenv("EXTRA_PLUS_2_PASSWORD", "").strip()
+EXTRA_PLUS_3_USERNAME = os.getenv("EXTRA_PLUS_3_USERNAME", "").strip()
+EXTRA_PLUS_3_PASSWORD = os.getenv("EXTRA_PLUS_3_PASSWORD", "").strip()
 POLLINATIONS_API_KEY = os.getenv("POLLINATIONS_API_KEY", "").strip()
 POLLINATIONS_IMAGE_MODEL = os.getenv("POLLINATIONS_IMAGE_MODEL", "flux").strip()
 # Hugging Face free-tier credits are limited and may change.
