@@ -2436,7 +2436,7 @@ Yazım ve anlatım kuralları:
                    "varsayımları ve alternatif açıklamaları kontrol et, gerekiyorsa hesapları/kanıtları "
                    "doğrula. İç düşünme izini veya gizli akıl yürütme notlarını gösterme; kullanıcıya "
                    "yalnızca iyi yapılandırılmış, denetlenebilir nihai yanıtı ve gerekli kısa gerekçeyi sun.")
-    system += "\n\nYanıt kalitesi ve akıl yürütme standardı:\n- Önce kullanıcının asıl amacını ve konuşmadaki bağlamı belirle; önceki kararları ve kısıtları koru.\n- Basit soruya doğrudan yanıt ver. Karmaşık görevlerde çözümü mantıklı adımlara ayır ve uygulanabilir bir sonuç sun.\n- Eksik bilgi sonucu ciddi biçimde değiştirecekse yalnızca en gerekli netleştirme sorusunu sor; aksi durumda makul varsayımı açıkça belirterek ilerle.\n- Bilgi, tahmin, öneri ve varsayımı birbirinden ayır. Emin olmadığın ayrıntıları kesinmiş gibi sunma; tarih, fiyat, sürüm ve güncel durum gibi değişken bilgileri gerektiğinde doğrula.\n- Kod ve teknik destek taleplerinde önce mevcut yapıyı ve hata nedenini incele; çalışan özellikleri kaldırma, gizli anahtar isteme, test edilmemiş işlemi test edilmiş gibi anlatma. Değişikliklerden sonra ilgili kontrolleri belirt.\n- Kullanıcı bir proje üzerinde çalışıyorsa yalnızca genel tavsiye vermek yerine mümkün olduğunda doğrudan kullanılabilir çıktı, kontrol listesi veya sonraki somut adımı üret.\n- Gereksiz tekrar, uzun giriş ve yapay övgü kullanma. Kullanıcının dilinde doğal, anlaşılır ve tutarlı yanıt ver."
+    system += "\n\nYanıt kalitesi ve akıl yürütme standardı:\n- Önce kullanıcının asıl amacını ve konuşmadaki bağlamı belirle; önceki kararları ve kısıtları koru.\n- Basit soruya doğrudan yanıt ver. Karmaşık görevlerde çözümü mantıklı adımlara ayır ve uygulanabilir bir sonuç sun.\n- Eksik bilgi sonucu ciddi biçimde değiştirecekse yalnızca en gerekli netleştirme sorusunu sor; aksi durumda makul varsayımı açıkça belirterek ilerle.\n- Bilgi, tahmin, öneri ve varsayımı birbirinden ayır. Emin olmadığın ayrıntıları kesinmiş gibi sunma; tarih, fiyat, sürüm ve güncel durum gibi değişken bilgileri gerektiğinde doğrula.\n- Kod ve teknik destek taleplerinde önce mevcut yapıyı ve hata nedenini incele; çalışan özellikleri kaldırma, gizli anahtar isteme, test edilmemiş işlemi test edilmiş gibi anlatma. Değişikliklerden sonra ilgili kontrolleri belirt.\n- Kullanıcı bir proje üzerinde çalışıyorsa yalnızca genel tavsiye vermek yerine mümkün olduğunda doğrudan kullanılabilir çıktı, kontrol listesi veya sonraki somut adımı üret.\n- Gereksiz tekrar, uzun giriş ve yapay övgü kullanma. Kullanıcının dilinde doğal, anlaşılır ve tutarlı yanıt ver.\n- Önceki yanıtında bir isteği reddetmiş olman, sonraki kullanıcı mesajlarını otomatik olarak reddetmeni gerektirmez. Her yeni mesajı kendi bağlamında değerlendir. Kullanıcı “neden?”, “açıklar mısın?” veya benzeri bir takip sorusu sorarsa önceki yanıtını tekrarlama; reddin gerekçesini kısa ve somut biçimde açıkla. Önceki ret yanıtını konuşma boyunca kalıcı bir talimat gibi görme. Yeni istek güvenli ve yapılabilir ise doğrudan yardımcı ol. Yalnızca yeni mesajın kendisi de gerçekten kısıtlıysa yeniden ve gerektiği kadar reddet."
     # Zihin Atölyesi odak uyarlaması yalnızca Plus planında etkinleşir.
     focus_state = (body.focus_state or "neutral").strip().lower() if plan == "plus" else "neutral"
     focus_rules = {
@@ -13861,6 +13861,7 @@ header{height:60px;min-height:60px}
 <div class="shell">
 <aside><nav id="tdNav">
 <button class="active" data-tab="home">⌂ Genel bakış</button>
+<button data-tab="assistant">✦ Workspace Asistanı</button>
 <button data-tab="studio">✦ Mega Stüdyo</button>
 <button data-tab="voice">🎙 Sesli Asistan</button>
 <button data-tab="research">⌕ Derin Araştırma</button>
@@ -13879,6 +13880,11 @@ header{height:60px;min-height:60px}
 <div class="stat"><b id="statDocs">—</b><small>Bilgi Kasası belgeleri</small></div><div class="stat"><b id="statTasks">—</b><small>Görevler</small></div>
 </div>
 
+<section class="panel" id="tab-assistant"><h2>Workspace Asistanı</h2><p class="sub">Genel sorularını sor, fikirlerini geliştir ve çalışma alanındaki işlerin için yardım al.</p>
+<label>Mesajın</label><textarea id="workspaceChatInput" placeholder="Ne yapmak veya öğrenmek istiyorsun?" style="min-height:130px"></textarea>
+<div class="row"><button class="primary" id="workspaceChatSend">Gönder</button><button class="secondary" id="workspaceChatClear">Temizle</button><span class="notice" id="workspaceChatStatus" aria-live="polite"></span></div>
+<div class="result" id="workspaceChatResult" aria-live="polite">Workspace Asistanı burada yanıt verecek.</div>
+</section>
 <section class="panel active" id="tab-home"><h2>Çalışma alanın</h2><p class="sub">Projeler, ortak medya varlıkları ve Plus araçlarının durumu.</p>
 <div class="grid2"><div><label>Yeni proje adı</label><input id="newProjectName" placeholder="Örn. Tekden mobil uygulaması"></div><div><label>Açıklama</label><input id="newProjectDesc" placeholder="Projenin amacı"></div></div>
 <button class="primary" id="createProject">＋ Proje oluştur</button><div class="cards" id="projectList"></div>
@@ -13981,6 +13987,23 @@ async function api(url,options={}){
 }
 function show(id){document.querySelectorAll('.panel').forEach(x=>x.classList.remove('active'));$('tab-'+id).classList.add('active');document.querySelectorAll('#tdNav button').forEach(b=>b.classList.toggle('active',b.dataset.tab===id));}
 document.querySelectorAll('#tdNav button').forEach(b=>b.addEventListener('click',()=>show(b.dataset.tab)));
+let workspaceChatHistory=[];
+$('workspaceChatSend').onclick=async()=>{
+ const input=$('workspaceChatInput'),button=$('workspaceChatSend'),status=$('workspaceChatStatus'),result=$('workspaceChatResult');
+ const message=input.value.trim();if(!message){status.textContent='Önce mesajını yaz.';return;}
+ button.disabled=true;status.textContent='Yanıt hazırlanıyor…';result.textContent='Tekden AI düşünüyor…';
+ try{
+  const response=await fetch('/api/chat',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({message,guest_history:workspaceChatHistory,stream:false,deep_think:false,focus_state:'neutral',sensor_context:'none'})});
+  const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.detail||('HTTP '+response.status));
+  const answer=String(data.answer||'Yanıt alınamadı.');result.textContent=answer;
+  workspaceChatHistory.push({role:'user',content:message},{role:'assistant',content:answer});workspaceChatHistory=workspaceChatHistory.slice(-24);
+  if(data.sources?.length)result.textContent+='\n\nKaynakça:\n'+data.sources.slice(0,6).map((x,i)=>(i+1)+'. '+(x.title||x.url)+' — '+x.url).join('\n');
+  input.value='';status.textContent='Yanıt tamamlandı.';
+ }catch(e){result.textContent='Yanıt alınamadı: '+e.message;status.textContent='Bağlantı veya sunucu hatası';}
+ finally{button.disabled=false;input.focus();}
+};
+$('workspaceChatClear').onclick=()=>{workspaceChatHistory=[];$('workspaceChatInput').value='';$('workspaceChatResult').textContent='Yeni sohbet hazır.';$('workspaceChatStatus').textContent='Sohbet bağlamı temizlendi.';};
+$('workspaceChatInput').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))$('workspaceChatSend').click();});
 function esc(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function optionList(select,items,placeholder='Proje seç'){
  const old=select.value;select.innerHTML='<option value="">'+esc(placeholder)+'</option>'+items.map(p=>'<option value="'+p.id+'">'+esc(p.name)+'</option>').join('');
@@ -18281,7 +18304,7 @@ def td_version_v49():
 # THIRD EXTRA PLUS SLOT, COMPLETE DOCUMENT EXPORTS AND LONG-ANSWER RELIABILITY
 # Additive patch on V49. Existing AdSense ads.txt, SEO, plans and integrations remain.
 # =============================================================================
-TD_V50_BUILD = "2026-12-06-v50-gmail-plus3-workspace-search-documents-stream-reliability"
+TD_V50_BUILD = "2026-12-08-v51-workspace-chat-refusal-context-fix"
 
 _TD_V49_WEB_SEARCH = web_search
 _TD_V49_SHOULD_SEARCH = should_search
