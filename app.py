@@ -1946,6 +1946,31 @@ def get_chat(chat_id: str, request: Request):
         cleaned_messages.append(item)
     return {"chat": chat, "messages": cleaned_messages}
 
+@app.post("/api/chats/{chat_id}/truncate")
+def truncate_chat_messages(chat_id: str, request: Request, body: dict):
+    """Remove the selected user message and all later messages from an owned chat before editing."""
+    user = current_user(request)
+    if not user:
+        raise HTTPException(401, "Mesaj düzenlemek için giriş yap.")
+    try:
+        keep_count = int(body.get("keep_count", -1))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Geçersiz mesaj konumu.")
+    if keep_count < 0 or keep_count > 10000:
+        raise HTTPException(400, "Geçersiz mesaj konumu.")
+    with db() as conn:
+        owned = conn.execute("SELECT id FROM chats WHERE id=%s AND user_id=%s", (chat_id, user["id"])).fetchone()
+        if not owned:
+            raise HTTPException(404, "Sohbet bulunamadı.")
+        conn.execute("""
+            DELETE FROM messages WHERE chat_id=%s AND id IN (
+                SELECT id FROM messages WHERE chat_id=%s ORDER BY id OFFSET %s
+            )
+        """, (chat_id, chat_id, keep_count))
+        conn.execute("UPDATE chats SET updated_at=NOW() WHERE id=%s AND user_id=%s", (chat_id, user["id"]))
+    return {"ok": True, "kept_messages": keep_count}
+
+
 @app.delete("/api/chats/{chat_id}")
 def delete_chat(chat_id: str, request: Request):
     user = current_user(request)
@@ -4230,9 +4255,9 @@ function tdThemeApply(mode){
  document.body.dataset.theme=mode;
  localStorage.setItem('tekden_theme_dark',dark?'1':'0');
  const legacy=$('tdThemeToggle');if(legacy)legacy.textContent=dark?'☀ Açık tema':'◐ Koyu tema';
- document.querySelectorAll('[data-mobile-action^="theme-"]').forEach(btn=>{const selected=btn.dataset.mobileAction==='theme-'+mode;btn.setAttribute('aria-pressed',selected?'true':'false')});
+ document.querySelectorAll('[data-mobile-action^="theme-"]').forEach(btn=>{const selected=btn.dataset.mobileAction==='theme-'+mode;btn.setAttribute('aria-pressed',selected?'true':'false')});document.querySelectorAll('[data-custom-theme]').forEach(btn=>btn.setAttribute('aria-pressed',btn.dataset.customTheme===mode?'true':'false'));
 }
-$('tdThemeToggle').onclick=()=>{const current=localStorage.getItem('tekden_theme_mode')||'light';tdThemeApply(current==='dark'?'light':'dark')};
+$('tdThemeToggle').onclick=()=>{const current=localStorage.getItem('tekden_theme_mode')||'light';tdThemeApply(current==='dark'?'light':'dark')};document.querySelectorAll('[data-custom-theme]').forEach(btn=>btn.addEventListener('click',()=>tdThemeApply(btn.dataset.customTheme)));
 const tdThemeMedia=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;
 tdThemeMedia?.addEventListener?.('change',()=>{if((localStorage.getItem('tekden_theme_mode')||'light')==='system')tdThemeApply('system')});
 tdThemeApply(localStorage.getItem('tekden_theme_mode')|| (localStorage.getItem('tekden_theme_dark')==='1'?'dark':'light'));
@@ -8112,7 +8137,7 @@ HTML = r"""<!doctype html>
   <details class="mobile-menu-group">
     <summary>Zihin ve keşfet</summary>
     <div class="mobile-menu-items">
-      <button class="secondary" type="button" data-mobile-action="toolbox"><span class="menuIcon">🧰</span>✦ Tekden AI Araç Kutusu</button>
+      <button class="secondary" type="button" data-mobile-action="toolbox"><span class="menuIcon">⚙</span>Özelleştir</button>
       <div class="td-theme-picker" role="group" aria-label="Görünüm teması">
         <div class="mobile-menu-label">GÖRÜNÜM</div>
         <div class="td-theme-options">
@@ -8151,7 +8176,7 @@ HTML = r"""<!doctype html>
 <div class="modalback" id="plansBack"><div class="modal"><h2>Tekden AI planları</h2><div class="plans"><div class="plan"><strong>Free · 0 TL/ay</strong><p>Günlük sohbet, sohbet geçmişi, web araması, görsel oluşturma, desteklenen dosya türlerini inceleme ve hazır Neon Highway arcade oyununu oynama. Harici servis limitleri geçerlidir.</p><button class="secondary" disabled>Ücretsiz plan</button></div><div class="plan"><strong>✦ Plus · 400 TL/ay</strong><p><b>En kapsamlı plan:</b> Pro özelliklerinin tamamı + Zihin Atölyesi (kalıcı proje hafızası, doğruluk denetimi, odak uyarlaması, nüanslı çeviri, dijital ikiz taslakları ve fikir mimarı), 300 yeni Plus iş akışı ve Free/Pro/Plus araç kütüphanesi. Gerçek kullanım harici servislerin ve ödeme/yetki yapılandırmasının durumuna bağlıdır.</p><button id="buyPlus" type="button">Plus'a geç · 400 TL/ay</button><p class="notice">Satın alma yalnızca Stripe Price ID ve webhook yapılandırıldığında etkinleşir.</p></div><div class="plan"><strong>✦ Pro · 100 TL/ay</strong><p><b>Gelişmiş Pro modeli</b> (OLLAMA_PRO_MODEL yapılandırılmışsa), çok kaynaklı genişletilmiş web araştırması, karmaşık görevlerde derin analiz, uzun proje bağlamı, belge değerlendirme ve tarifinden kod göstermeden farklı türlerde gelişmiş, doğrudan oynanabilir oyun üretimi; tam ekran, HTML indirme ve vokalli şarkı stüdyosu (müzik motoru yapılandırıldığında). Free plan hazır arcade oyununu oynayabilir. Görsel/web sağlayıcılarının kendi limitleri devam eder; sonuçlar kullanılan model ve servislerin kapasitesine bağlıdır.</p><button id="buyPro">Pro'ya geç</button><p id="proAlreadyActive" class="notice" style="display:none;color:#087b4d;font-weight:700">Pro üyeliğin aktif. Yeniden satın alman gerekmiyor.</p></div></div><p class="notice">Ödeme Stripe Checkout üzerinden alınır. Stripe hesabında Plus için aylık fiyat oluşturup STRIPE_PRICE_ID_PLUS değerini Render ortam değişkenlerine eklemen gerekir.</p><button class="secondary" id="closePlans" style="width:100%">Kapat</button></div></div>
 <div class="modalback" id="songStudioBack" role="dialog" aria-modal="true" aria-labelledby="songStudioTitle"><div class="modal songmodal"><div class="td-song-head"><h2 id="songStudioTitle">🎤 Tekden AI Pro · Vokalli Şarkı Stüdyosu</h2><button type="button" class="secondary" onclick="closeSongStudio()" aria-label="Şarkı stüdyosunu kapat">✕ Kapat</button></div><p>Şarkını Tekden AI ekranından üret. Ses motoru sunucu tarafında çalışır; Free hesaplar kullanamaz.</p><label for="songTitle"><b>Şarkı adı</b></label><input id="songTitle" placeholder="Örn. Uzaklara giden birine özlem"><label for="songStyle"><b>Müzik tarzı</b></label><input id="songStyle" value="Turkish arabesk, emotional male-female duet, bağlama, piano, expressive vocals"><label for="songLyrics"><b>Şarkı sözleri</b></label><textarea id="songLyrics" placeholder="Özgün şarkı sözlerini buraya yaz..." ></textarea><div class="row"><button type="button" id="generateVocalSongBtn" onclick="generateVocalSong()">🎵 Vokalli şarkı üret</button><button type="button" class="secondary" onclick="closeSongStudio()">Kapat</button></div><p id="songStudioStatus" class="notice" aria-live="polite"></p><audio id="songAudioPlayer" controls style="display:none;width:100%;margin-top:12px"></audio><a id="songAudioDownload" style="display:none" download="tekden-ai-sarki.mp3">Şarkıyı indir ↓</a></div></div>
 <div id="tdQuickDock" aria-label="Eski hızlı araç çubuğu" hidden style="display:none!important"><button class="secondary" id="tdToolsOpen" type="button">✦ Araç kutusu</button><button class="secondary" id="tdThemeToggle" title="Tema uyumluluk denetimi" type="button">◐ Tema</button><button class="secondary" id="tdFocusToggle" title="Odak uyumluluk denetimi" type="button">⛶ Odak</button></div>
-<div id="tdToolsBack"><div id="tdToolsPanel" role="dialog" aria-modal="true" aria-label="Tekden AI araç kutusu"><button class="secondary tdToolClose" id="tdToolsClose">Kapat ✕</button><h2 style="margin:0 0 4px">✦ Tekden AI Araç Kutusu</h2><p class="tdSmall">Kişisel çalışma alanın. Bazı hesap özellikleri giriş yapmanı gerektirir.</p><div class="tdToolGrid">
+<div id="tdToolsBack"><div id="tdToolsPanel" role="dialog" aria-modal="true" aria-label="Özelleştir"><button class="secondary tdToolClose" id="tdToolsClose">Kapat ✕</button><h2 style="margin:0 0 4px">⚙ Özelleştir</h2><p class="tdSmall">Araçlar, görünüm ve kişisel çalışma tercihleri.</p><div class="td-theme-picker" role="group" aria-label="Görünüm teması"><b>Görünüm</b><div class="td-theme-options"><button class="secondary" type="button" data-custom-theme="light" aria-pressed="false">☀ Açık</button><button class="secondary" type="button" data-custom-theme="dark" aria-pressed="false">☾ Koyu</button><button class="secondary" type="button" data-custom-theme="system" aria-pressed="false">◐ Sistem</button></div></div><h3 style="margin:16px 0 8px">✦ Tekden AI Araç Kutusu</h3><div class="tdToolGrid">
 <div class="tdToolCard"><h3>📬 Google postaları</h3><p>Yalnızca sen Google izin ekranında onayladıktan sonra kendi Gmail postalarını salt okunur biçimde analiz eder. Her mesajda ayrıca aşağıdaki kutuyu işaretlemen gerekir.</p><div class="tdToolRow"><button id="tdGmailConnect" class="secondary">Google hesabını bağla</button><button id="tdGmailDisconnect" class="secondary" style="display:none">Bağlantıyı kaldır</button></div><label style="display:flex;gap:8px;align-items:center;margin:10px 0"><input id="tdGmailUse" type="checkbox" style="width:auto"> Yalnızca bu mesaj için Gmail postalarımı kullan</label><input id="tdGmailQuery" maxlength="240" placeholder="Gmail araması (örn. newer_than:7d, from:...)"/><div id="tdGmailStatus" class="tdSmall" aria-live="polite">Gmail bağlantı durumu kontrol ediliyor…</div></div>
 <div class="tdToolCard"><h3>🗂 Cihazımdaki belgeler</h3><p>Yalnızca senin tek tek seçtiğin dosyalar veya klasörün içindeki desteklenen belgeler okunur. Cihazın tamamına gizli erişim yapılmaz.</p><div class="tdToolRow"><button id="tdDeviceFilesPick" class="secondary">Dosya seç</button><button id="tdDeviceFolderPick" class="secondary">Klasör seç</button></div><input id="tdDeviceFilesInput" type="file" multiple accept=".pdf,.docx,.txt,.md,.csv,.json" hidden><input id="tdDeviceFolderInput" type="file" multiple webkitdirectory directory accept=".pdf,.docx,.txt,.md,.csv,.json" hidden><div id="tdDeviceFilesStatus" class="tdSmall" aria-live="polite">Henüz dosya seçilmedi.</div><button id="tdDeviceFilesClear" class="secondary" style="margin-top:7px">Seçilenleri temizle</button></div>
 <div class="tdToolCard"><h3>⌕ Komut merkezi</h3><p>Bir araç veya prompt ara; Ctrl+K ile de açabilirsin.</p><input id="tdCommandSearch" placeholder="Örn. sınav, kod, araştırma..."><div class="tdToolRow"><button id="tdSearchChats" class="secondary">Sohbetlerde ara</button><button id="tdDailyPrompt" class="secondary">Günün fikri</button></div><div id="tdPromptResults" class="tdToolList" style="margin-top:8px"></div></div>
@@ -8184,7 +8209,34 @@ function cleanAnswer(content){
  t=t.replace(/\n{3,}/g,'\n\n').trim();
  return t;
 }
-function bubble(role,content,sources=[]){$('welcome')?.remove();const d=document.createElement('div');d.className='bubble '+role;const body=document.createElement('div');body.className='bubble-content';body.textContent=role==='assistant'?cleanAnswer(content):content;d.appendChild(body);if(role==='user'){const edit=document.createElement('button');edit.type='button';edit.className='secondary message-edit-btn';edit.textContent='✎ Düzenle';edit.style.cssText='display:block;margin:8px 0 0 auto;padding:4px 9px;font-size:12px';edit.title='Mesajı düzenleyip yeniden göndermek için';edit.onclick=()=>{const current=body.textContent||'';const promptEl=$('prompt');promptEl.value=current.replace(/\n📎 .+$/,'');promptEl.focus();promptEl.setSelectionRange(promptEl.value.length,promptEl.value.length);setStatus('Mesaj metni düzenleme alanına alındı. Düzenleyip Gönder’e basabilirsin; eski mesaj geçmişte kalır.');};d.appendChild(edit)}if(sources.length){const s=document.createElement('details');s.className='sources td-source-footer';const summary=document.createElement('summary');summary.textContent='Kaynakça · '+sources.length+' kaynak';s.appendChild(summary);const list=document.createElement('ol');(sources.slice(0,8)).forEach(x=>{const li=document.createElement('li');const a=document.createElement('a');a.href=x.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent=x.title||x.url;li.appendChild(a);list.appendChild(li)});s.appendChild(list);d.appendChild(s)}$('messages').appendChild(d);$('messages').scrollTop=$('messages').scrollHeight;return d}
+function tdEditUserBubble(node){
+ if(!node||!node.classList.contains('user'))return;
+ const all=[...$('messages').querySelectorAll('.bubble')];const index=all.indexOf(node);if(index<0)return;
+ const body=node.querySelector('.bubble-content');const current=(body?.textContent||'').replace(/\n📎 .+$/,'');
+ const proceed=async()=>{
+  try{
+   if(user&&chatId){await api('/api/chats/'+encodeURIComponent(chatId)+'/truncate',{method:'POST',body:JSON.stringify({keep_count:index})});}
+   else {guestHistory=guestHistory.slice(0,index);saveGuestHistory();}
+   all.slice(index).forEach(el=>el.remove());
+   $('prompt').value=current;$('prompt').focus();$('prompt').setSelectionRange(current.length,current.length);
+   setStatus('Mesaj düzenlemeye hazır. Değiştirip Gönder’e bastığında eski mesaj ve sonraki yanıtlar bu sohbetten kaldırılır.');
+  }catch(e){setStatus('Mesaj düzenlenemedi: '+e.message);}
+ };
+ proceed();
+}
+function bubble(role,content,sources=[]){
+ $('welcome')?.remove();const d=document.createElement('div');d.className='bubble '+role;
+ const body=document.createElement('div');body.className='bubble-content';body.textContent=role==='assistant'?cleanAnswer(content):content;d.appendChild(body);
+ if(role==='user'){
+  d.title='Düzenlemek için sağ tıkla veya basılı tut';let holdTimer=null;let holdFired=false;
+  d.addEventListener('contextmenu',e=>{e.preventDefault();tdEditUserBubble(d)});
+  d.addEventListener('pointerdown',e=>{if(e.pointerType==='touch'){holdFired=false;holdTimer=setTimeout(()=>{holdFired=true;tdEditUserBubble(d)},600)}});
+  ['pointerup','pointercancel','pointerleave'].forEach(name=>d.addEventListener(name,()=>{if(holdTimer)clearTimeout(holdTimer)}));
+  d.addEventListener('click',e=>{if(holdFired){e.preventDefault();e.stopPropagation();holdFired=false}});
+ }
+ if(sources.length){const s=document.createElement('details');s.className='sources td-source-footer';const summary=document.createElement('summary');summary.textContent='Kaynakça · '+sources.length+' kaynak';s.appendChild(summary);const list=document.createElement('ol');(sources.slice(0,8)).forEach(x=>{const li=document.createElement('li');const a=document.createElement('a');a.href=x.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent=x.title||x.url;li.appendChild(a);list.appendChild(li)});s.appendChild(list);d.appendChild(s)}
+ $('messages').appendChild(d);$('messages').scrollTop=$('messages').scrollHeight;return d
+}
 function gameBubble(html){$('welcome')?.remove();const wrap=document.createElement('div');wrap.className='bubble assistant';wrap.style.cssText='width:min(100%,1100px);padding:14px';const bar=document.createElement('div');bar.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:12px';const heading=document.createElement('div');heading.textContent='🎮 Tekden AI Pro oyun stüdyosu · Oyun hazır';heading.style.cssText='font-weight:800';bar.appendChild(heading);const actions=document.createElement('div');actions.style.cssText='display:flex;gap:7px;flex-wrap:wrap';const full=document.createElement('button');full.className='secondary';full.textContent='⛶ Tam ekran';const download=document.createElement('button');download.className='secondary';download.textContent='↓ HTML indir';actions.append(full,download);bar.appendChild(actions);wrap.appendChild(bar);const frame=document.createElement('iframe');frame.title='Tekden AI Pro tarafından oluşturulan oynanabilir oyun';frame.sandbox='allow-scripts allow-pointer-lock';frame.srcdoc=html;frame.style.cssText='display:block;width:100%;height:clamp(560px,75vh,820px);border:1px solid #bcd8f5;border-radius:14px;background:#07111f';wrap.appendChild(frame);full.onclick=()=>{if(frame.requestFullscreen)frame.requestFullscreen().catch(()=>{});else alert('Bu tarayıcı tam ekranı desteklemiyor.')};download.onclick=()=>{const blob=new Blob([html],{type:'text/html;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='tekden-ai-oyunu.html';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)};const note=document.createElement('div');note.textContent='Kontroller oyunun içinde görünür. Tam ekran oynayabilir veya HTML dosyası olarak indirip bilgisayarında açabilirsin.';note.style.cssText='font-size:12px;color:#526784;margin-top:9px';wrap.appendChild(note);$('messages').appendChild(wrap);$('messages').scrollTop=$('messages').scrollHeight}
 function looksLikeGameRequest(text){const t=String(text||'').toLocaleLowerCase('tr-TR').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/ı/g,'i');const hasGame=/(^|\s)(oyun|oyunu|oyuncu|game|mini oyun|platformer)(\s|$)/.test(t);const action=/(olustur|yap|tasarla|gelistir|kodla|uret|hazirla|baslat|oynanabilir|yapalim)/.test(t);return (hasGame&&action)||/araba yarisi|araba oyunu|platform oyunu|oyun yap/.test(t)}
 function imageBubble(data){$('welcome')?.remove();const d=document.createElement('div');d.className='bubble assistant';const title=document.createElement('div');title.textContent='Oluşturulan görsel';d.appendChild(title);const img=document.createElement('img');img.src=data;img.alt='Yapay zekâ tarafından oluşturulan görsel';img.loading='lazy';d.appendChild(img);const link=document.createElement('a');link.href=data;link.download='tekden-ai-gorsel.png';link.textContent='Görseli indir ↓';link.style.cssText='display:inline-block;margin-top:10px;color:#7651e8;font-weight:600';d.appendChild(link);$('messages').appendChild(d);$('messages').scrollTop=$('messages').scrollHeight}
@@ -8529,17 +8581,6 @@ async function send(){
     send();
    };
    errorNode.appendChild(retryBtn);
-   const editBtn=document.createElement('button');
-   editBtn.type='button';editBtn.className='secondary message-edit-btn';
-   editBtn.textContent='✎ Düzenle';
-   editBtn.style.cssText='display:inline-block;margin:9px 0 0 8px;padding:7px 11px;font-size:12px';
-   editBtn.onclick=()=>{
-    $('prompt').value=text;
-    forceSearch=sentWithSearch;
-    $('prompt').focus();
-    setStatus('Mesaj düzenleme alanına alındı. Düzenleyip tekrar gönderebilirsin.');
-   };
-   errorNode.appendChild(editBtn);
    const retained=document.createElement('div');
    retained.textContent='Gönderim tamamlanmadığı için mesaj sohbet akışından kaldırıldı. Metnin yeniden dene ve düzenle seçeneklerinde korunuyor; soru kutusu boş bırakıldı.';
    retained.style.cssText='font-size:12px;color:var(--muted);margin-top:7px';
@@ -18575,4 +18616,18 @@ def td_version_v54():
         "theme_preference_persisted_locally": True,
         "existing_toolbox_actions_preserved": True,
         "requirements_and_env_files_modified": False,
+    }
+
+
+@app.get("/api/version-v55", include_in_schema=False)
+def td_version_v55():
+    return {
+        "app": APP_NAME,
+        "build": "2026-12-15-v55-customize-theme-message-edit",
+        "v54_theme_and_google_login_preserved": True,
+        "toolbox_inside_customize_panel": True,
+        "theme_picker_inside_customize_panel": True,
+        "message_edit_context_menu_and_touch_hold": True,
+        "editing_truncates_old_message_and_following_history": True,
+        "existing_chat_and_plan_features_preserved": True,
     }
