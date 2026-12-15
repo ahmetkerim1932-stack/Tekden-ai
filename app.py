@@ -377,6 +377,9 @@ def init_db():
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS plan TEXT NOT NULL DEFAULT 'free'")
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS stripe_customer_id TEXT")
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS stripe_subscription_id TEXT")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub TEXT")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS google_email TEXT")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub_unique ON users(google_sub) WHERE google_sub IS NOT NULL")
         conn.execute("ALTER TABLE chats ADD COLUMN IF NOT EXISTS archived BOOLEAN NOT NULL DEFAULT FALSE")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_chats_user_updated ON chats(user_id, archived, updated_at DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_chat_id ON messages(chat_id, id)")
@@ -1691,6 +1694,111 @@ def export_account_data(request: Request):
 def health():
     # Minimal hosting health probe; service configuration is visible only in the owner console.
     return {"ok": True}
+
+# --- Google account sign-in (separate from Gmail mailbox permission) ---
+def _td_google_login_config_v52():
+    client_id = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+    client_secret = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "").strip()
+    redirect_uri = os.getenv("GOOGLE_LOGIN_REDIRECT_URI", "").strip()
+    if not redirect_uri:
+        base = PUBLIC_APP_URL or PUBLIC_BASE_URL
+        redirect_uri = base.rstrip("/") + "/oauth/google/login/callback"
+    return client_id, client_secret, redirect_uri
+
+
+@app.get("/api/auth/google", include_in_schema=False)
+def td_google_login_start_v52(request: Request):
+    client_id, client_secret, redirect_uri = _td_google_login_config_v52()
+    if not client_id or not client_secret:
+        raise HTTPException(503, "Google ile giriş için GOOGLE_OAUTH_CLIENT_ID ve GOOGLE_OAUTH_CLIENT_SECRET Render ortamına eklenmeli.")
+    if not SESSION_SECRET or len(SESSION_SECRET) < 32:
+        raise HTTPException(503, "Google ile giriş için SESSION_SECRET en az 32 karakter olmalı.")
+    state_raw = f"{int(time.time()) + 600}:{secrets.token_urlsafe(32)}"
+    signature = hmac.new(SESSION_SECRET.encode(), ("td-google-login-v52:" + state_raw).encode(), hashlib.sha256).hexdigest()
+    state = b64e(state_raw + ":" + signature)
+    params = {"client_id": client_id, "redirect_uri": redirect_uri, "response_type": "code",
+              "scope": "openid email profile", "state": state, "prompt": "select_account"}
+    response = RedirectResponse("https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(params), status_code=302)
+    response.set_cookie("td_google_login_state", state, max_age=600, httponly=True, secure=True, samesite="lax", path="/")
+    return response
+
+
+@app.get("/oauth/google/login/callback", include_in_schema=False)
+def td_google_login_callback_v52(request: Request, code: str = "", state: str = "", error: str = ""):
+    base = (PUBLIC_APP_URL or PUBLIC_BASE_URL).rstrip("/")
+    if error:
+        return RedirectResponse(base + "/?google_login=denied", status_code=302)
+    cookie_state = request.cookies.get("td_google_login_state", "")
+    if not code or not state or not cookie_state or not hmac.compare_digest(state, cookie_state):
+        raise HTTPException(400, "Google giriş doğrulaması tamamlanamadı. Tekrar dene.")
+    try:
+        raw = b64d(state).decode() if isinstance(b64d(state), bytes) else b64d(state)
+        expires_text, nonce, signature = raw.split(":", 2)
+        payload = f"{expires_text}:{nonce}"
+        expected = hmac.new(SESSION_SECRET.encode(), ("td-google-login-v52:" + payload).encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(signature, expected) or int(expires_text) < int(time.time()):
+            raise ValueError("expired")
+    except Exception:
+        raise HTTPException(400, "Google giriş güvenlik kontrolü başarısız. Tekrar dene.")
+    client_id, client_secret, redirect_uri = _td_google_login_config_v52()
+    try:
+        token_response = requests.post("https://oauth2.googleapis.com/token",
+            data={"code": code, "client_id": client_id, "client_secret": client_secret,
+                  "redirect_uri": redirect_uri, "grant_type": "authorization_code"}, timeout=(5, 20))
+        token_response.raise_for_status()
+        access_token = str(token_response.json().get("access_token") or "")
+        if not access_token:
+            raise ValueError("missing_access_token")
+        profile_response = requests.get("https://openidconnect.googleapis.com/v1/userinfo",
+            headers={"Authorization": "Bearer " + access_token}, timeout=(5, 15))
+        profile_response.raise_for_status()
+        profile = profile_response.json()
+        google_sub = str(profile.get("sub") or "").strip()
+        email = str(profile.get("email") or "").strip().lower()[:320]
+        verified = profile.get("email_verified") is True
+        if not google_sub or not email or not verified:
+            raise HTTPException(403, "Google hesabının doğrulanmış e-posta bilgisi alınamadı.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        print("[AUTH][GOOGLE_LOGIN] Provider error:", type(exc).__name__)
+        raise HTTPException(502, "Google hesabı doğrulanamadı. OAuth ayarlarını ve yönlendirme adresini kontrol et.")
+    try:
+        with db() as conn:
+            row = conn.execute("SELECT id,username,plan FROM users WHERE google_sub=%s", (google_sub,)).fetchone()
+            if not row:
+                # Never silently take over an existing password account based on matching email.
+                email_row = conn.execute("SELECT id,username FROM users WHERE lower(google_email)=lower(%s)", (email,)).fetchone()
+                if email_row:
+                    raise HTTPException(409, "Bu Google hesabı mevcut bir Tekden AI hesabıyla ilişkilendirilmemiş. Önce mevcut hesabına kullanıcı adı ve şifrenle giriş yap; hesap bağlama özelliği ayrıca etkinleştirilebilir.")
+                base_name = re.sub(r"[^\w.-]", "", email.split("@", 1)[0], flags=re.UNICODE)[:22] or "googleuser"
+                username = base_name
+                for suffix in range(1, 10000):
+                    candidate = username if suffix == 1 else f"{base_name[:27]}{suffix}"
+                    exists = conn.execute("SELECT 1 FROM users WHERE lower(username)=lower(%s)", (candidate,)).fetchone()
+                    if not exists:
+                        username = candidate
+                        break
+                row = conn.execute("INSERT INTO users(username,password_hash,google_sub,google_email) VALUES(%s,%s,%s,%s) RETURNING id,username,plan",
+                    (username, hash_password(secrets.token_urlsafe(48)), google_sub, email)).fetchone()
+            else:
+                conn.execute("UPDATE users SET google_email=%s WHERE id=%s", (email, row["id"]))
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        print("[AUTH][GOOGLE_LOGIN] Database error:", type(exc).__name__)
+        raise HTTPException(503, "Google ile giriş sırasında veritabanı hatası oluştu.")
+    try:
+        banned_until = active_user_ban(row["id"])
+    except Exception:
+        banned_until = None
+    if banned_until:
+        raise HTTPException(403, "Bu hesap için geçici erişim engeli var. Bitiş: " + banned_until.isoformat())
+    out = RedirectResponse(base + "/?google_login=success", status_code=302)
+    out.set_cookie(COOKIE_NAME, make_session(row["id"]), httponly=True, secure=True, samesite="lax", path="/", max_age=SESSION_DAYS*86400)
+    out.delete_cookie("td_google_login_state", path="/")
+    return out
+
 
 @app.post("/api/register")
 def register(body: AuthBody):
@@ -8014,7 +8122,7 @@ HTML = r"""<!doctype html>
 </div>
 <section class="messages" id="messages"><div class="welcome" id="welcome"><div class="td-welcome-brand" aria-label="Tekden AI"><img class="td-welcome-mark" src="/assets/tekden-ai-mark.png" alt="Tekden AI amblemi"><div class="td-welcome-name">Tekden <span>AI</span></div></div><h1>Tekden AI'ye Hoş Geldin <span class="blue">✦</span></h1><p>Size nasıl yardımcı olabilirim? İhtiyacınızı yazın; sohbet, araştırma ve üretim araçları hazır.</p><div class="welcomegrid"><button class="feature suggestion" data-kind="chat"><span class="ico">◉</span><span><b>Sohbet</b><small>Konuları açıkla, sorularını yanıtla ve adım adım ilerle.</small></span></button><button class="feature suggestion" data-kind="image"><span class="ico">▧</span><span><b>Görsel Oluştur</b><small>İstediğin sahneyi tarif et, görselini üret.</small></span></button><button class="feature suggestion" data-kind="file"><span class="ico">▤</span><span><b>Dosya Analizi</b><small>PDF, belge ve görsellerdeki içeriği incele.</small></span></button><button class="feature suggestion" data-kind="web"><span class="ico">⌕</span><span><b>Web Arama</b><small>Güncel bilgileri kaynaklarıyla araştır.</small></span></button><button class="feature suggestion" data-kind="app"><span class="ico">⌘</span><span><b>Uygulama Geliştir</b><small>Kod, site ve proje fikirleri üzerinde çalış.</small></span></button><button class="feature suggestion" data-kind="game"><span class="ico">♧</span><span><b>Oyun Tasarla</b><small>Free ile arcade oyna; Pro ile tarifinden özgün, oynanabilir oyun üret.</small></span></button><button class="feature songstudio" type="button" onclick="openSongStudio()"><span class="ico">🎤</span><span><b>Vokalli Şarkı Stüdyosu</b><small>Pro üyelerine özel: Tekden AI içinde vokalli şarkı üret.</small></span></button></div></div></section>
 <div class="composerwrap"><div class="composer"><textarea id="prompt" placeholder="Tekden AI'a mesaj yaz..."></textarea><div class="attachrow td-composer-actions"><button class="secondary td-composer-icon" id="attachBtn" type="button" title="Dosya veya görsel ekle" aria-label="Dosya veya görsel ekle">📎</button><input id="fileInput" type="file" accept="image/*,.pdf,.txt,.md,.csv,.json,.docx" hidden><span class="attachname" id="fileName" hidden></span><button class="secondary td-composer-icon" id="imageBtn" type="button" title="Görsel oluştur" aria-label="Görsel oluştur">▧</button><button class="secondary td-composer-icon" id="dictationBtn" type="button" title="Konuşarak yaz" aria-label="Konuşarak yaz">🎙</button><button class="secondary td-composer-icon" id="voiceBtn" type="button" title="Sesli sohbet" aria-label="Sesli sohbet">🔊</button></div><div class="tools"><div class="toolleft"><button class="secondary td-composer-icon" id="searchBtn" type="button" title="Otomatik web araması açık. Tıklayarak bu mesajda aramayı zorla." aria-label="Web aramasını zorla">⌕</button><button class="secondary td-composer-icon" id="thinkBtn" type="button" aria-pressed="false" title="Derin düşünmeyi aç veya kapat" aria-label="Derin düşün" style="padding:8px 10px;font-size:18px">🧠</button><span class="status" id="status">Hazır</span></div><button id="sendBtn" type="button" title="Mesajı gönder" aria-label="Mesajı gönder">↑</button></div></div><div class="notice" style="text-align:center;margin-top:8px">Misafir sohbetleri bu tarayıcıda saklanır; hesap açarsan sohbet geçmişin hesabına kaydedilir.</div></div></main></div>
-<div class="modalback" id="modalback"><div class="modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle" aria-describedby="authDescription"><div class="auth-mark">✦</div><h2 id="modalTitle">Tekden AI hesabına giriş yap</h2><p class="notice" id="authDescription">Sohbet geçmişini saklamak ve kişisel çalışma alanına erişmek için giriş yap.</p><form id="authForm" autocomplete="on"><label class="auth-label" for="authUser">Kullanıcı adı</label><input id="authUser" name="username" placeholder="Kullanıcı adın" autocomplete="username" minlength="3" maxlength="32" required><label class="auth-label" for="authPass">Şifre</label><input id="authPass" name="password" type="password" placeholder="En az 8 karakter" autocomplete="current-password" minlength="8" maxlength="128" required><div class="auth-actions"><button id="authSubmit" type="submit">Giriş yap</button><button class="secondary" id="registerBtn" type="button">Yeni hesap oluştur</button></div></form><p id="authError" class="notice auth-error" role="status" aria-live="polite"></p><button class="secondary" id="closeModal" type="button" style="width:100%;margin-top:8px">Kapat</button><p class="auth-footnote">Hesap oluşturmak ücretsizdir. Şifreni kimseyle paylaşma.</p></div></div>
+<div class="modalback" id="modalback"><div class="modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle" aria-describedby="authDescription"><div class="auth-mark">✦</div><h2 id="modalTitle">Tekden AI hesabına giriş yap</h2><p class="notice" id="authDescription">Sohbet geçmişini saklamak ve kişisel çalışma alanına erişmek için giriş yap.</p><form id="authForm" autocomplete="on"><label class="auth-label" for="authUser">Kullanıcı adı</label><input id="authUser" name="username" placeholder="Kullanıcı adın" autocomplete="username" minlength="3" maxlength="32" required><label class="auth-label" for="authPass">Şifre</label><input id="authPass" name="password" type="password" placeholder="En az 8 karakter" autocomplete="current-password" minlength="8" maxlength="128" required><div class="auth-actions"><button id="authSubmit" type="submit">Giriş yap</button><button class="secondary" id="registerBtn" type="button">Yeni hesap oluştur</button></div></form><button class="secondary" id="googleLoginBtn" type="button" style="width:100%;margin-top:10px">◎ Google ile devam et</button><p id="authError" class="notice auth-error" role="status" aria-live="polite"></p><button class="secondary" id="closeModal" type="button" style="width:100%;margin-top:8px">Kapat</button><p class="auth-footnote">Hesap oluşturmak ücretsizdir. Şifreni kimseyle paylaşma.</p></div></div>
 <div class="modalback" id="profileBack"><div class="modal"><h2>Profilim</h2><p class="notice">Hesap bilgilerin ve üyelik durumun</p><div class="profilegrid"><div class="profileitem"><small>Kullanıcı adı</small><b id="profileUsername">Misafir</b></div><div class="profileitem"><small>Üyelik</small><b id="profilePlan">Free</b></div></div><div class="rightcard" style="margin:12px 0"><h3>Üyelik özellikleri</h3><p id="profileFeatures">Standart sohbet ve mevcut temel araçlar.</p></div><button class="secondary" id="profileArchiveBtn" style="width:100%;margin-bottom:8px">Arşivlenmiş sohbetler</button><button id="profilePlansBtn" style="width:100%;margin-bottom:8px">Planları ve Plus avantajlarını gör</button><button class="secondary" id="profileLoginBtn" style="width:100%;margin-bottom:8px">Giriş yap / Kayıt ol</button><button class="secondary" id="profileLogoutBtn" style="width:100%;margin-bottom:8px;display:none">Çıkış yap</button><button class="secondary" id="closeProfile" style="width:100%">Kapat</button></div></div>
 <div class="modalback" id="plansBack"><div class="modal"><h2>Tekden AI planları</h2><div class="plans"><div class="plan"><strong>Free · 0 TL/ay</strong><p>Günlük sohbet, sohbet geçmişi, web araması, görsel oluşturma, desteklenen dosya türlerini inceleme ve hazır Neon Highway arcade oyununu oynama. Harici servis limitleri geçerlidir.</p><button class="secondary" disabled>Ücretsiz plan</button></div><div class="plan"><strong>✦ Plus · 400 TL/ay</strong><p><b>En kapsamlı plan:</b> Pro özelliklerinin tamamı + Zihin Atölyesi (kalıcı proje hafızası, doğruluk denetimi, odak uyarlaması, nüanslı çeviri, dijital ikiz taslakları ve fikir mimarı), 300 yeni Plus iş akışı ve Free/Pro/Plus araç kütüphanesi. Gerçek kullanım harici servislerin ve ödeme/yetki yapılandırmasının durumuna bağlıdır.</p><button id="buyPlus" type="button">Plus'a geç · 400 TL/ay</button><p class="notice">Satın alma yalnızca Stripe Price ID ve webhook yapılandırıldığında etkinleşir.</p></div><div class="plan"><strong>✦ Pro · 100 TL/ay</strong><p><b>Gelişmiş Pro modeli</b> (OLLAMA_PRO_MODEL yapılandırılmışsa), çok kaynaklı genişletilmiş web araştırması, karmaşık görevlerde derin analiz, uzun proje bağlamı, belge değerlendirme ve tarifinden kod göstermeden farklı türlerde gelişmiş, doğrudan oynanabilir oyun üretimi; tam ekran, HTML indirme ve vokalli şarkı stüdyosu (müzik motoru yapılandırıldığında). Free plan hazır arcade oyununu oynayabilir. Görsel/web sağlayıcılarının kendi limitleri devam eder; sonuçlar kullanılan model ve servislerin kapasitesine bağlıdır.</p><button id="buyPro">Pro'ya geç</button><p id="proAlreadyActive" class="notice" style="display:none;color:#087b4d;font-weight:700">Pro üyeliğin aktif. Yeniden satın alman gerekmiyor.</p></div></div><p class="notice">Ödeme Stripe Checkout üzerinden alınır. Stripe hesabında Plus için aylık fiyat oluşturup STRIPE_PRICE_ID_PLUS değerini Render ortam değişkenlerine eklemen gerekir.</p><button class="secondary" id="closePlans" style="width:100%">Kapat</button></div></div>
 <div class="modalback" id="songStudioBack" role="dialog" aria-modal="true" aria-labelledby="songStudioTitle"><div class="modal songmodal"><div class="td-song-head"><h2 id="songStudioTitle">🎤 Tekden AI Pro · Vokalli Şarkı Stüdyosu</h2><button type="button" class="secondary" onclick="closeSongStudio()" aria-label="Şarkı stüdyosunu kapat">✕ Kapat</button></div><p>Şarkını Tekden AI ekranından üret. Ses motoru sunucu tarafında çalışır; Free hesaplar kullanamaz.</p><label for="songTitle"><b>Şarkı adı</b></label><input id="songTitle" placeholder="Örn. Uzaklara giden birine özlem"><label for="songStyle"><b>Müzik tarzı</b></label><input id="songStyle" value="Turkish arabesk, emotional male-female duet, bağlama, piano, expressive vocals"><label for="songLyrics"><b>Şarkı sözleri</b></label><textarea id="songLyrics" placeholder="Özgün şarkı sözlerini buraya yaz..." ></textarea><div class="row"><button type="button" id="generateVocalSongBtn" onclick="generateVocalSong()">🎵 Vokalli şarkı üret</button><button type="button" class="secondary" onclick="closeSongStudio()">Kapat</button></div><p id="songStudioStatus" class="notice" aria-live="polite"></p><audio id="songAudioPlayer" controls style="display:none;width:100%;margin-top:12px"></audio><a id="songAudioDownload" style="display:none" download="tekden-ai-sarki.mp3">Şarkıyı indir ↓</a></div></div>
@@ -8523,6 +8631,7 @@ $('prompt').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.pr
 let authMode='login',authBusy=false;
 function setAuthMode(mode){authMode=mode;const registering=mode==='register';$('modalTitle').textContent=registering?'Ücretsiz hesabını oluştur':'Tekden AI hesabına giriş yap';$('authDescription').textContent=registering?'Kullanıcı adını ve en az 8 karakterli bir şifre belirle.':'Sohbet geçmişini saklamak ve kişisel çalışma alanına erişmek için giriş yap.';$('authSubmit').textContent=registering?'Hesap oluştur':'Giriş yap';$('registerBtn').textContent=registering?'Giriş ekranına dön':'Yeni hesap oluştur';$('authPass').autocomplete=registering?'new-password':'current-password';$('authError').textContent='';}
 $('authForm').addEventListener('submit',e=>{e.preventDefault();auth(authMode)});
+$('googleLoginBtn')?.addEventListener('click',()=>{location.href='/api/auth/google'});
 $('registerBtn').onclick=()=>{if(authBusy)return;if(authMode==='login')auth('register');else setAuthMode('login')};
 async function auth(mode){
  if(authBusy)return;
@@ -18375,6 +18484,20 @@ def td_owner_search_diagnostic_v50(request: Request, q: str = "Tekden AI web ara
         "status": _TD_SEARCH_DIAGNOSTICS_V49.get("last_status"),
         "result_count": len(results), "results": [{"title": x.get("title", ""), "url": x.get("url", ""), "snippet": x.get("snippet", "")[:500]} for x in results[:8]],
         "secrets_exposed": False,
+    }
+
+
+@app.get("/api/version-v52", include_in_schema=False)
+def td_version_v52():
+    return {
+        "app": APP_NAME, "build": "2026-12-15-v52-google-login",
+        "google_sign_in_routes": True,
+        "existing_username_password_login_preserved": True,
+        "gmail_oauth_routes_preserved": True,
+        "google_login_scopes": ["openid", "email", "profile"],
+        "google_email_must_be_verified": True,
+        "oauth_state_validation": True,
+        "requirements_and_env_files_modified": False,
     }
 
 
