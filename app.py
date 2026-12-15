@@ -4221,8 +4221,21 @@ function tdOpenTools(){tdBack.style.display='flex';tdLoadPrompts();tdLoadSetting
 function tdCloseTools(){tdBack.style.display='none'}
 $('tdToolsOpen').onclick=tdOpenTools;$('tdToolsClose').onclick=tdCloseTools;tdBack.addEventListener('click',e=>{if(e.target===tdBack)tdCloseTools()});
 function tdToast(msg){setStatus(msg);}
-function tdThemeApply(dark){document.body.classList.toggle('td-dark',dark);localStorage.setItem('tekden_theme_dark',dark?'1':'0');$('tdThemeToggle').textContent=dark?'☀ Açık tema':'◐ Koyu tema'}
-$('tdThemeToggle').onclick=()=>tdThemeApply(!document.body.classList.contains('td-dark'));tdThemeApply(localStorage.getItem('tekden_theme_dark')==='1');
+function tdThemeApply(mode){
+ if(mode==='light'||mode==='dark'||mode==='system') localStorage.setItem('tekden_theme_mode',mode);
+ else mode=localStorage.getItem('tekden_theme_mode')|| (localStorage.getItem('tekden_theme_dark')==='1'?'dark':'light');
+ const systemDark=!!(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);
+ const dark=mode==='dark'||(mode==='system'&&systemDark);
+ document.body.classList.toggle('td-dark',dark);
+ document.body.dataset.theme=mode;
+ localStorage.setItem('tekden_theme_dark',dark?'1':'0');
+ const legacy=$('tdThemeToggle');if(legacy)legacy.textContent=dark?'☀ Açık tema':'◐ Koyu tema';
+ document.querySelectorAll('[data-mobile-action^="theme-"]').forEach(btn=>{const selected=btn.dataset.mobileAction==='theme-'+mode;btn.setAttribute('aria-pressed',selected?'true':'false')});
+}
+$('tdThemeToggle').onclick=()=>{const current=localStorage.getItem('tekden_theme_mode')||'light';tdThemeApply(current==='dark'?'light':'dark')};
+const tdThemeMedia=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;
+tdThemeMedia?.addEventListener?.('change',()=>{if((localStorage.getItem('tekden_theme_mode')||'light')==='system')tdThemeApply('system')});
+tdThemeApply(localStorage.getItem('tekden_theme_mode')|| (localStorage.getItem('tekden_theme_dark')==='1'?'dark':'light'));
 function tdFocusApply(on){document.body.classList.toggle('td-focus',on);localStorage.setItem('tekden_focus_mode',on?'1':'0');$('tdFocusToggle').textContent=on?'↩ Normal görünüm':'⛶ Odak'}
 $('tdFocusToggle').onclick=()=>tdFocusApply(!document.body.classList.contains('td-focus'));tdFocusApply(localStorage.getItem('tekden_focus_mode')==='1');
 function tdSetFont(n){tdBaseFont=Math.max(13,Math.min(20,n));document.documentElement.style.fontSize=tdBaseFont+'px';localStorage.setItem('tekden_font_size',String(tdBaseFont))}
@@ -8031,6 +8044,8 @@ HTML = r"""<!doctype html>
 #mobileToolsMenu .mobile-menu-group summary{cursor:pointer;font-weight:700;font-size:13px;padding:3px}
 #mobileToolsMenu .mobile-menu-items{padding-top:8px}
 #mobileToolsMenu .menuIcon{font-size:18px;width:22px;text-align:center;flex:0 0 22px}
+.td-theme-picker{border:1px solid var(--line,#dce8f5);border-radius:11px;padding:9px;grid-column:1/-1}.td-theme-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-top:7px}.td-theme-options button[aria-pressed="true"]{border-color:var(--accent,#0878f9)!important;background:var(--accent2,#e3f0ff)!important;font-weight:800}.td-dark .td-theme-options button{background:#17263b;color:#eaf2ff;border-color:#2c405c}
+
 @media(max-width:720px){
   .top{gap:8px}
   #mobileToolsBtn{width:auto;height:42px;padding:0 11px;font-size:13px;flex:0 0 auto}
@@ -8097,7 +8112,16 @@ HTML = r"""<!doctype html>
   <details class="mobile-menu-group">
     <summary>Zihin ve keşfet</summary>
     <div class="mobile-menu-items">
-      <button class="secondary" type="button" data-mobile-action="toolbox"><span class="menuIcon">🧰</span>175 araç kutusu</button>
+      <button class="secondary" type="button" data-mobile-action="toolbox"><span class="menuIcon">🧰</span>✦ Tekden AI Araç Kutusu</button>
+      <div class="td-theme-picker" role="group" aria-label="Görünüm teması">
+        <div class="mobile-menu-label">GÖRÜNÜM</div>
+        <div class="td-theme-options">
+          <button class="secondary" type="button" data-mobile-action="theme-light" aria-pressed="false">☀ Açık</button>
+          <button class="secondary" type="button" data-mobile-action="theme-dark" aria-pressed="false">☾ Koyu</button>
+          <button class="secondary" type="button" data-mobile-action="theme-system" aria-pressed="false">◐ Sistem</button>
+        </div>
+      </div>
+      <button class="secondary" type="button" data-mobile-action="focus"><span class="menuIcon">⛶</span>Dikkat dağıtmayan görünüm</button>
       <button class="secondary" type="button" data-mobile-action="mind"><span class="menuIcon">✦</span>Zihin Atölyesi</button>
       <button class="secondary" type="button" data-mobile-action="discover"><span class="menuIcon">✧</span>Keşfet</button>
       <button class="secondary" type="button" data-mobile-action="plans"><span class="menuIcon">♢</span>Planlar</button>
@@ -8126,7 +8150,7 @@ HTML = r"""<!doctype html>
 <div class="modalback" id="profileBack"><div class="modal"><h2>Profilim</h2><p class="notice">Hesap bilgilerin ve üyelik durumun</p><div class="profilegrid"><div class="profileitem"><small>Kullanıcı adı</small><b id="profileUsername">Misafir</b></div><div class="profileitem"><small>Üyelik</small><b id="profilePlan">Free</b></div></div><div class="rightcard" style="margin:12px 0"><h3>Üyelik özellikleri</h3><p id="profileFeatures">Standart sohbet ve mevcut temel araçlar.</p></div><button class="secondary" id="profileArchiveBtn" style="width:100%;margin-bottom:8px">Arşivlenmiş sohbetler</button><button id="profilePlansBtn" style="width:100%;margin-bottom:8px">Planları ve Plus avantajlarını gör</button><button class="secondary" id="profileLoginBtn" style="width:100%;margin-bottom:8px">Giriş yap / Kayıt ol</button><button class="secondary" id="profileLogoutBtn" style="width:100%;margin-bottom:8px;display:none">Çıkış yap</button><button class="secondary" id="closeProfile" style="width:100%">Kapat</button></div></div>
 <div class="modalback" id="plansBack"><div class="modal"><h2>Tekden AI planları</h2><div class="plans"><div class="plan"><strong>Free · 0 TL/ay</strong><p>Günlük sohbet, sohbet geçmişi, web araması, görsel oluşturma, desteklenen dosya türlerini inceleme ve hazır Neon Highway arcade oyununu oynama. Harici servis limitleri geçerlidir.</p><button class="secondary" disabled>Ücretsiz plan</button></div><div class="plan"><strong>✦ Plus · 400 TL/ay</strong><p><b>En kapsamlı plan:</b> Pro özelliklerinin tamamı + Zihin Atölyesi (kalıcı proje hafızası, doğruluk denetimi, odak uyarlaması, nüanslı çeviri, dijital ikiz taslakları ve fikir mimarı), 300 yeni Plus iş akışı ve Free/Pro/Plus araç kütüphanesi. Gerçek kullanım harici servislerin ve ödeme/yetki yapılandırmasının durumuna bağlıdır.</p><button id="buyPlus" type="button">Plus'a geç · 400 TL/ay</button><p class="notice">Satın alma yalnızca Stripe Price ID ve webhook yapılandırıldığında etkinleşir.</p></div><div class="plan"><strong>✦ Pro · 100 TL/ay</strong><p><b>Gelişmiş Pro modeli</b> (OLLAMA_PRO_MODEL yapılandırılmışsa), çok kaynaklı genişletilmiş web araştırması, karmaşık görevlerde derin analiz, uzun proje bağlamı, belge değerlendirme ve tarifinden kod göstermeden farklı türlerde gelişmiş, doğrudan oynanabilir oyun üretimi; tam ekran, HTML indirme ve vokalli şarkı stüdyosu (müzik motoru yapılandırıldığında). Free plan hazır arcade oyununu oynayabilir. Görsel/web sağlayıcılarının kendi limitleri devam eder; sonuçlar kullanılan model ve servislerin kapasitesine bağlıdır.</p><button id="buyPro">Pro'ya geç</button><p id="proAlreadyActive" class="notice" style="display:none;color:#087b4d;font-weight:700">Pro üyeliğin aktif. Yeniden satın alman gerekmiyor.</p></div></div><p class="notice">Ödeme Stripe Checkout üzerinden alınır. Stripe hesabında Plus için aylık fiyat oluşturup STRIPE_PRICE_ID_PLUS değerini Render ortam değişkenlerine eklemen gerekir.</p><button class="secondary" id="closePlans" style="width:100%">Kapat</button></div></div>
 <div class="modalback" id="songStudioBack" role="dialog" aria-modal="true" aria-labelledby="songStudioTitle"><div class="modal songmodal"><div class="td-song-head"><h2 id="songStudioTitle">🎤 Tekden AI Pro · Vokalli Şarkı Stüdyosu</h2><button type="button" class="secondary" onclick="closeSongStudio()" aria-label="Şarkı stüdyosunu kapat">✕ Kapat</button></div><p>Şarkını Tekden AI ekranından üret. Ses motoru sunucu tarafında çalışır; Free hesaplar kullanamaz.</p><label for="songTitle"><b>Şarkı adı</b></label><input id="songTitle" placeholder="Örn. Uzaklara giden birine özlem"><label for="songStyle"><b>Müzik tarzı</b></label><input id="songStyle" value="Turkish arabesk, emotional male-female duet, bağlama, piano, expressive vocals"><label for="songLyrics"><b>Şarkı sözleri</b></label><textarea id="songLyrics" placeholder="Özgün şarkı sözlerini buraya yaz..." ></textarea><div class="row"><button type="button" id="generateVocalSongBtn" onclick="generateVocalSong()">🎵 Vokalli şarkı üret</button><button type="button" class="secondary" onclick="closeSongStudio()">Kapat</button></div><p id="songStudioStatus" class="notice" aria-live="polite"></p><audio id="songAudioPlayer" controls style="display:none;width:100%;margin-top:12px"></audio><a id="songAudioDownload" style="display:none" download="tekden-ai-sarki.mp3">Şarkıyı indir ↓</a></div></div>
-<div id="tdQuickDock" aria-label="Hızlı araçlar"><button class="secondary" id="tdToolsOpen">✦ Araç kutusu</button><button class="secondary" id="tdThemeToggle" title="Açık/koyu tema">◐ Tema</button><button class="secondary" id="tdFocusToggle" title="Dikkat dağıtmayan görünüm">⛶ Odak</button></div>
+<div id="tdQuickDock" aria-label="Eski hızlı araç çubuğu" hidden style="display:none!important"><button class="secondary" id="tdToolsOpen" type="button">✦ Araç kutusu</button><button class="secondary" id="tdThemeToggle" title="Tema uyumluluk denetimi" type="button">◐ Tema</button><button class="secondary" id="tdFocusToggle" title="Odak uyumluluk denetimi" type="button">⛶ Odak</button></div>
 <div id="tdToolsBack"><div id="tdToolsPanel" role="dialog" aria-modal="true" aria-label="Tekden AI araç kutusu"><button class="secondary tdToolClose" id="tdToolsClose">Kapat ✕</button><h2 style="margin:0 0 4px">✦ Tekden AI Araç Kutusu</h2><p class="tdSmall">Kişisel çalışma alanın. Bazı hesap özellikleri giriş yapmanı gerektirir.</p><div class="tdToolGrid">
 <div class="tdToolCard"><h3>📬 Google postaları</h3><p>Yalnızca sen Google izin ekranında onayladıktan sonra kendi Gmail postalarını salt okunur biçimde analiz eder. Her mesajda ayrıca aşağıdaki kutuyu işaretlemen gerekir.</p><div class="tdToolRow"><button id="tdGmailConnect" class="secondary">Google hesabını bağla</button><button id="tdGmailDisconnect" class="secondary" style="display:none">Bağlantıyı kaldır</button></div><label style="display:flex;gap:8px;align-items:center;margin:10px 0"><input id="tdGmailUse" type="checkbox" style="width:auto"> Yalnızca bu mesaj için Gmail postalarımı kullan</label><input id="tdGmailQuery" maxlength="240" placeholder="Gmail araması (örn. newer_than:7d, from:...)"/><div id="tdGmailStatus" class="tdSmall" aria-live="polite">Gmail bağlantı durumu kontrol ediliyor…</div></div>
 <div class="tdToolCard"><h3>🗂 Cihazımdaki belgeler</h3><p>Yalnızca senin tek tek seçtiğin dosyalar veya klasörün içindeki desteklenen belgeler okunur. Cihazın tamamına gizli erişim yapılmaz.</p><div class="tdToolRow"><button id="tdDeviceFilesPick" class="secondary">Dosya seç</button><button id="tdDeviceFolderPick" class="secondary">Klasör seç</button></div><input id="tdDeviceFilesInput" type="file" multiple accept=".pdf,.docx,.txt,.md,.csv,.json" hidden><input id="tdDeviceFolderInput" type="file" multiple webkitdirectory directory accept=".pdf,.docx,.txt,.md,.csv,.json" hidden><div id="tdDeviceFilesStatus" class="tdSmall" aria-live="polite">Henüz dosya seçilmedi.</div><button id="tdDeviceFilesClear" class="secondary" style="margin-top:7px">Seçilenleri temizle</button></div>
@@ -8721,6 +8745,11 @@ if(tdStudioRedirect){
    menu.classList.remove('open');trigger.setAttribute('aria-expanded','false');
    if(action==='history'){window.tdOpenMobileHistory?.();}
    else if(action==='toolbox'){const x=document.getElementById('tdToolsOpen');if(x)x.click();else alert('Araç kutusu şu anda açılamıyor.');}
+   else if(action==='theme'){document.getElementById('tdThemeToggle')?.click();}
+   else if(action==='theme-light'){tdThemeApply('light');}
+   else if(action==='theme-dark'){tdThemeApply('dark');}
+   else if(action==='theme-system'){tdThemeApply('system');}
+   else if(action==='focus'){document.getElementById('tdFocusToggle')?.click();}
    else if(action==='mind'){if(typeof window.tdOpenMindLab==='function')window.tdOpenMindLab();else if(typeof window.tdOpenMindLocked==='function')window.tdOpenMindLocked();else alert('Zihin Atölyesi şu anda yüklenemedi. Sayfayı yenileyip tekrar dene.');}
    else if(action==='video'){window.tdLaunchStudio('video');}
    else if(action==='studio'){window.tdLaunchStudio('pro');}
@@ -18518,17 +18547,32 @@ def td_version_v50():
     }
 
 
-# V53: consolidated customization menu and Google sign-in branding.
+# V53/V54: toolbox is launched only from Customize; V54 adds persistent light/dark/system themes.
 @app.get("/api/version-v53", include_in_schema=False)
 def td_version_v53():
     return {
         "app": APP_NAME,
-        "build": "2026-12-15-v53-customize-menu-google-mark",
+        "build": "2026-12-15-v53.1-toolbox-in-customize-google-mark",
         "google_login_routes_preserved": True,
         "google_login_button_multicolor_mark": True,
         "mobile_and_desktop_customize_menu": True,
         "bottom_quick_dock_hidden": True,
         "existing_tool_actions_preserved": True,
         "v52_google_login_preserved": True,
+        "requirements_and_env_files_modified": False,
+    }
+
+
+@app.get("/api/version-v54", include_in_schema=False)
+def td_version_v54():
+    return {
+        "app": APP_NAME,
+        "build": "2026-12-15-v54-theme-toolbox-placement-fix",
+        "v53_google_login_and_google_mark_preserved": True,
+        "toolbox_accessible_from_customize_menu": True,
+        "legacy_bottom_quick_dock_hidden": True,
+        "light_dark_system_themes": True,
+        "theme_preference_persisted_locally": True,
+        "existing_toolbox_actions_preserved": True,
         "requirements_and_env_files_modified": False,
     }
