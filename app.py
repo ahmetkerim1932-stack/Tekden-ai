@@ -8996,22 +8996,72 @@ const open=$('tdUniverseOpen');if(open)open.addEventListener('click',openHub);re
 (function(){
  const key="tekdenai_marvel_theme_v2";
  function init(){
-  const intro=document.getElementById("tdDoomsdayIntro"),enter=document.getElementById("tdIntroEnter"),skip=document.getElementById("tdIntroSkip");
-  let introTimer=null;
-  function closeIntro(){if(!intro)return;clearTimeout(introTimer);intro.classList.add("td-intro-out");intro.setAttribute("aria-hidden","true");introTimer=setTimeout(()=>{intro.style.display="none";intro.classList.remove("td-intro-out");},850);}
-  function showIntro(){if(!intro)return;clearTimeout(introTimer);intro.style.display="flex";intro.setAttribute("aria-hidden","false");intro.classList.remove("td-intro-out");intro.querySelectorAll(".td-intro-portal,.td-intro-content,.td-intro-emblem").forEach(el=>{el.style.animation="none";void el.offsetWidth;el.style.animation="";});introTimer=setTimeout(closeIntro,9000);}
+  const intro=document.getElementById("tdDoomsdayIntro");
+  const enter=document.getElementById("tdIntroEnter");
+  const skip=document.getElementById("tdIntroSkip");
+  let introTimer=null, closing=false;
+  function closeIntro(){
+    if(!intro || intro.style.display==="none" || closing) return;
+    closing=true;
+    if(introTimer){clearTimeout(introTimer);introTimer=null;}
+    intro.classList.add("td-intro-out");
+    intro.setAttribute("aria-hidden","true");
+    intro.style.pointerEvents="none";
+    setTimeout(()=>{
+      intro.style.display="none";
+      intro.classList.remove("td-intro-out");
+      intro.style.pointerEvents="none";
+      closing=false;
+    },850);
+  }
+  function showIntro(){
+    if(!intro) return;
+    if(introTimer){clearTimeout(introTimer);introTimer=null;}
+    closing=false;
+    intro.style.display="flex";
+    intro.style.pointerEvents="auto";
+    intro.setAttribute("aria-hidden","false");
+    intro.classList.remove("td-intro-out");
+    intro.querySelectorAll(".td-intro-portal,.td-intro-content,.td-intro-emblem").forEach(el=>{
+      el.style.animation="none"; void el.offsetWidth; el.style.animation="";
+    });
+    // Kısa sinematik açılış: 2,6 saniye sonra otomatik kapanır.
+    introTimer=setTimeout(closeIntro,2600);
+  }
   window.tdShowDoomsdayIntro=showIntro;
-  if(enter)enter.addEventListener("click",function(){closeIntro();setTimeout(()=>{if(window.tdOpenDoomsdayHub)window.tdOpenDoomsdayHub();},180);});
-  if(skip)skip.addEventListener("click",closeIntro);
-  if(intro){let seen=false;try{seen=sessionStorage.getItem("td_doomsday_intro_seen_v2")==="1"}catch(e){}if(!seen){try{sessionStorage.setItem("td_doomsday_intro_seen_v2","1")}catch(e){}showIntro();}else{intro.style.display="none";intro.setAttribute("aria-hidden","true");}}
-  const btn=document.getElementById("tdMarvelToggle"),label=document.getElementById("tdMarvelToggleText"),banner=document.getElementById("tdDoomsdayBanner");
+  if(enter) enter.onclick=function(e){
+    e.preventDefault(); e.stopPropagation(); closeIntro();
+    setTimeout(()=>{if(window.tdOpenDoomsdayHub)window.tdOpenDoomsdayHub();},900);
+  };
+  if(skip) skip.onclick=function(e){e.preventDefault();e.stopPropagation();closeIntro();};
+  if(intro){
+    // İlk açılışta göster; sonraki normal sayfa etkileşimlerinde yeniden tetikleme.
+    let seen=false; try{seen=sessionStorage.getItem("td_doomsday_intro_seen_v2")==="1";}catch(e){}
+    if(!seen){try{sessionStorage.setItem("td_doomsday_intro_seen_v2","1");}catch(e){}showIntro();}
+    else{intro.style.display="none";intro.style.pointerEvents="none";intro.setAttribute("aria-hidden","true");}
+  }
+  const btn=document.getElementById("tdMarvelToggle");
+  const label=document.getElementById("tdMarvelToggleText");
+  const banner=document.getElementById("tdDoomsdayBanner");
   if(!btn||!label||!banner)return;
-  function apply(enabled){document.body.classList.toggle("td-marvel",enabled);banner.style.display=enabled?"flex":"none";label.textContent=enabled?"Tekden AI'a Geri Dön":"Marvel Evrenine Geç";btn.setAttribute("aria-pressed",enabled?"true":"false");try{localStorage.setItem(key,enabled?"1":"0")}catch(e){}}
-  let enabled=false;try{enabled=localStorage.getItem(key)==="1"}catch(e){}apply(enabled);
-  btn.addEventListener("click",function(e){e.preventDefault();e.stopPropagation();const next=!document.body.classList.contains("td-marvel");apply(next);if(next)showIntro();});
-  // The hub button only opens the hub. It must never trigger a full-screen intro overlay.
+  function apply(enabled){
+    document.body.classList.toggle("td-marvel",enabled);
+    banner.style.display=enabled?"flex":"none";
+    label.textContent=enabled?"Tekden AI'a Geri Dön":"Marvel Evrenine Geç";
+    btn.setAttribute("aria-pressed",enabled?"true":"false");
+    try{localStorage.setItem(key,enabled?"1":"0");}catch(e){}
+  }
+  let enabled=false;try{enabled=localStorage.getItem(key)==="1";}catch(e){}
+  apply(enabled);
+  btn.addEventListener("click",function(e){
+    e.preventDefault();e.stopPropagation();
+    const next=!document.body.classList.contains("td-marvel");
+    apply(next);if(next)showIntro();
+  });
   const universeBtn=document.getElementById("tdUniverseOpen");
-  if(universeBtn)universeBtn.addEventListener("click",function(){document.body.classList.add("td-marvel");apply(true);});
+  if(universeBtn)universeBtn.addEventListener("click",function(){
+    document.body.classList.add("td-marvel");apply(true);
+  });
  }
  if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",init,{once:true});else init();
 })();
