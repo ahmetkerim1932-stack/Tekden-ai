@@ -8358,6 +8358,27 @@ body.td-marvel .top,body.td-marvel .sidebar,body.td-marvel .main,body.td-marvel 
 }
 @media(prefers-reduced-motion:reduce){#tdUniverseHub *{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 
+
+/* V73: cinematic gateway polish — original artwork and responsive motion. */
+#tdDoomsdayIntro{background:#020504!important}
+#tdDoomsdayIntro:after{content:"";position:absolute;inset:0;pointer-events:none;z-index:1;background:linear-gradient(180deg,rgba(0,0,0,.12),transparent 28%,transparent 68%,rgba(0,0,0,.58)),radial-gradient(ellipse at 50% 55%,transparent 18%,rgba(0,0,0,.45) 78%)}
+.td-intro-portal{transform-origin:50% 50%;animation:tdV73PortalDrift 18s ease-in-out infinite alternate!important;filter:saturate(1.22) contrast(1.08)}
+.td-intro-content{z-index:3!important}
+#tdIntroEnter{position:relative;overflow:hidden;min-width:210px;transition:transform .25s ease,box-shadow .25s ease,border-color .25s ease}
+#tdIntroEnter:before{content:"";position:absolute;inset:-80% auto -80% -40%;width:35%;transform:rotate(22deg);background:linear-gradient(90deg,transparent,rgba(255,255,255,.25),transparent);animation:tdV73Sweep 3.8s ease-in-out infinite}
+#tdIntroEnter:hover{transform:translateY(-2px);box-shadow:0 0 34px #35e87966;border-color:#a1ffc0}
+#tdDoomsdayIntro .td-intro-caption{text-shadow:0 0 18px #54e98c88}
+#tdUniverseHub .tdu-campaign{position:relative;overflow:hidden}
+#tdUniverseHub .tdu-campaign:after{content:"MULTIVERSE SIGNAL // LIVE";position:absolute;right:16px;bottom:12px;color:#a7efbd;font:800 9px/1.2 Arial,sans-serif;letter-spacing:.2em;text-shadow:0 0 12px #39d47788;opacity:.82}
+#tdUniverseHub .tdu-hero{isolation:isolate}
+#tdUniverseHub .tdu-hero:before{content:"";position:absolute;inset:-1px;z-index:-1;pointer-events:none;background:radial-gradient(ellipse at 82% 30%,rgba(62,224,125,.13),transparent 42%),linear-gradient(110deg,transparent 45%,rgba(65,216,125,.05))}
+#tdUniverseHub .tdu-tabs button{transition:background .2s ease,border-color .2s ease,transform .2s ease}
+#tdUniverseHub .tdu-tabs button:hover{transform:translateY(-1px)}
+@keyframes tdV73PortalDrift{from{transform:scale(1.02) rotate(-1deg)}to{transform:scale(1.09) rotate(1deg)}}
+@keyframes tdV73Sweep{0%,58%{left:-45%}100%{left:125%}}
+@media(max-width:700px){#tdDoomsdayIntro .td-intro-kicker{font-size:9px;letter-spacing:.24em}#tdIntroEnter{min-width:190px;padding:13px 18px}#tdUniverseHub .tdu-campaign:after{font-size:7px;right:10px;bottom:8px}}
+@media(prefers-reduced-motion:reduce){.td-intro-portal,#tdIntroEnter:before{animation:none!important}#tdIntroEnter{transition:none!important}}
+
 </style></head><body>
 <div id="tdDoomsdayIntro" role="dialog" aria-label="Tekden AI Marvel Doomsday açılışı">
  <div class="td-intro-portal"></div>
@@ -9232,7 +9253,7 @@ if(opStart)opStart.addEventListener('click',startOp);
 if(opOpts)opOpts.addEventListener('click',e=>{const b=e.target.closest('[data-op-answer]');if(!b||!opStarted)return;const q=opQuestions[opIndex],choice=Number(b.dataset.opAnswer);opScore+=q.scores[choice];opPieces.push(['Sinyal izi','Zaman mührü','Geçit anahtarı'][opIndex]);opStatus.textContent=q.why[choice];opIndex++;if(opIndex>=3){opStarted=false;localStorage.setItem(opDoneKey,'1');data.opBest=Math.max(Number(data.opBest)||0,opScore);const ending=opScore>=8?'ÇOKLU EVREN KORUYUCUSU':opScore>=6?'ZAMAN ÇİZGİSİ STRATEJİSTİ':'RİFT KAŞİFİ';addXP(60,'✦ '+ending);$('tduOpReward').textContent='HİKÂYE TAMAMLANDI · +60 XP · '+ending;$('tduOpQuestion').textContent='GEÇİT KAPANDI. SENİN HİKÂYEN KAYDA GEÇTİ.';$('tduOpOptions').innerHTML='<button type="button" class="tdu-btn" id="tduOpReplay">Sonucu tekrar gör</button>';$('tduOpBest').textContent='En iyi hikâye puanın: '+data.opBest+' · '+ending;paintOp();}else{setTimeout(showOpQuestion,420);}});
 if(localStorage.getItem(opDoneKey)){if(opQ){opQ.textContent='Bugünün operasyonu tamamlandı. Yarın yeni dosya açılacak.';opOpts.innerHTML='';opStatus.textContent='Günlük ödülün hesabında.';}$('tduOpReward').textContent='AÇILDI · Günlük ödül kazanıldı';}
 if($('tduOpBest'))$('tduOpBest').textContent='Kişisel rekor: '+(Number(data.opBest)||0)+' XP';
-const open=$('tdUniverseOpen');if(open)open.addEventListener('click',openHub);render();window.tdOpenDoomsdayHub=openHub;
+const open=$('tdUniverseOpen');if(open)open.addEventListener('click',openHub);render();window.tdOpenDoomsdayHub=openHub;window.tdCloseDoomsdayHub=closeHub;
 })();
 </script>
 
@@ -9271,25 +9292,36 @@ const open=$('tdUniverseOpen');if(open)open.addEventListener('click',openHub);re
   const intro=document.getElementById("tdDoomsdayIntro");
   const enter=document.getElementById("tdIntroEnter");
   const skip=document.getElementById("tdIntroSkip");
-  let introTimer=null, closing=false;
+  let introTimer=null, closing=false, entryPending=false;
+  function finishDoomsdayEntry(){
+    if(!entryPending) return;
+    entryPending=false;
+    const open=window.tdOpenDoomsdayHub;
+    if(typeof open==='function') open();
+    else { setTimeout(()=>{ if(typeof window.tdOpenDoomsdayHub==='function') window.tdOpenDoomsdayHub(); },250); }
+  }
   function closeIntro(){
-    if(!intro || intro.style.display==="none" || closing) return;
-    closing=true;
+    if(!intro){finishDoomsdayEntry();return;}
     if(introTimer){clearTimeout(introTimer);introTimer=null;}
+    if(intro.style.display==="none") { finishDoomsdayEntry(); return; }
+    if(closing) return;
+    closing=true;
     intro.classList.add("td-intro-out");
     intro.setAttribute("aria-hidden","true");
     intro.style.pointerEvents="none";
-    // CSS/animation hatalarından bağımsız kesin kapanış.
+    // Animasyon veya CSS hatası giriş akışını kilitlemesin.
     setTimeout(()=>{
       intro.style.setProperty("display","none","important");
       intro.style.visibility="hidden";
       intro.classList.remove("td-intro-out");
       intro.style.pointerEvents="none";
       closing=false;
+      finishDoomsdayEntry();
     },850);
   }
   function showIntro(){
-    if(!intro) return;
+    if(!intro){finishDoomsdayEntry();return;}
+    entryPending=true;
     if(introTimer){clearTimeout(introTimer);introTimer=null;}
     closing=false;
     intro.style.removeProperty("visibility");
@@ -9300,15 +9332,14 @@ const open=$('tdUniverseOpen');if(open)open.addEventListener('click',openHub);re
     intro.querySelectorAll(".td-intro-portal,.td-intro-content,.td-intro-emblem").forEach(el=>{
       el.style.animation="none"; void el.offsetWidth; el.style.animation="";
     });
-    // Kısa sinematik açılış: 2,6 saniye sonra otomatik kapanır.
-    introTimer=setTimeout(closeIntro,2600);
+    // Kullanıcı ister butona bassın ister beklesin, giriş her zaman tamamlanır.
+    introTimer=setTimeout(closeIntro,3200);
   }
   window.tdShowDoomsdayIntro=showIntro;
   if(enter) enter.onclick=function(e){
-    e.preventDefault(); e.stopPropagation(); closeIntro();
-    setTimeout(()=>{if(window.tdOpenDoomsdayHub)window.tdOpenDoomsdayHub();},900);
+    e.preventDefault(); e.stopPropagation(); entryPending=true; closeIntro();
   };
-  if(skip) skip.onclick=function(e){e.preventDefault();e.stopPropagation();closeIntro();};
+  if(skip) skip.onclick=function(e){e.preventDefault();e.stopPropagation();entryPending=true;closeIntro();};
   if(intro){
     // İlk açılışta göster; sonraki normal sayfa etkileşimlerinde yeniden tetikleme.
     let seen=false; try{seen=sessionStorage.getItem("td_doomsday_intro_seen_v2")==="1";}catch(e){}
@@ -9331,7 +9362,9 @@ const open=$('tdUniverseOpen');if(open)open.addEventListener('click',openHub);re
   btn.addEventListener("click",function(e){
     e.preventDefault();e.stopPropagation();
     const next=!document.body.classList.contains("td-marvel");
-    apply(next);if(next)showIntro();
+    apply(next);
+    if(next){entryPending=true;showIntro();}
+    else if(typeof window.tdCloseDoomsdayHub==='function'){window.tdCloseDoomsdayHub();}
   });
   const universeBtn=document.getElementById("tdUniverseOpen");
   if(universeBtn)universeBtn.addEventListener("click",function(){
@@ -19257,5 +19290,19 @@ def td_version_v72():
         "community_likes_and_comments": True,
         "community_requires_authenticated_account": True,
         "film_progress_storage": "browser_local_storage",
+        "requirements_and_env_modified": False,
+    }
+
+
+@app.get("/api/version-v73", include_in_schema=False)
+def td_version_v73():
+    return {
+        "app": "Tekden AI",
+        "build": "2026-12-19-v73-doomsday-entry-reliability",
+        "v72_features_preserved": True,
+        "cinematic_intro_entry_fixed": True,
+        "all_intro_exit_paths_open_hub": True,
+        "theme_toggle_launches_experience": True,
+        "original_ambient_audio_preserved": True,
         "requirements_and_env_modified": False,
     }
