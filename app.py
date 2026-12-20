@@ -8359,6 +8359,36 @@ body.td-marvel .top,body.td-marvel .sidebar,body.td-marvel .main,body.td-marvel 
 @media(prefers-reduced-motion:reduce){#tdUniverseHub *{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 
 
+
+/* V74 TEMPORARY: restore a visible cinematic portal backdrop and stronger atmosphere. */
+#tdDoomsdayIntro{background:#020806!important}
+#tdDoomsdayIntro .td-intro-portal{
+  z-index:0!important;
+  opacity:1!important;
+  filter:brightness(1.75) saturate(1.55) contrast(1.08)!important;
+  background-color:#061b10!important;
+  background-blend-mode:screen,screen,normal!important;
+}
+#tdDoomsdayIntro .td-intro-portal:before{
+  content:"";position:absolute;inset:0;pointer-events:none;
+  background:
+    radial-gradient(ellipse at 50% 53%,rgba(44,255,133,.25) 0%,rgba(15,118,61,.18) 19%,transparent 43%),
+    radial-gradient(ellipse at 50% 52%,transparent 28%,rgba(43,255,130,.18) 39%,transparent 56%),
+    linear-gradient(115deg,transparent 18%,rgba(65,255,150,.08) 48%,transparent 72%);
+  animation:tdV74EnergyPulse 5s ease-in-out infinite alternate;
+}
+#tdDoomsdayIntro .td-intro-portal:after{
+  content:"";position:absolute;left:50%;top:53%;width:min(78vw,920px);height:min(78vw,920px);
+  transform:translate(-50%,-50%);border-radius:50%;pointer-events:none;
+  border:1px solid rgba(101,255,166,.28);
+  box-shadow:0 0 35px rgba(35,255,123,.15),inset 0 0 45px rgba(35,255,123,.10),0 0 130px rgba(35,255,123,.08);
+  animation:tdV74Ring 24s linear infinite;
+}
+#tdDoomsdayIntro:after{background:linear-gradient(180deg,rgba(0,0,0,.04),transparent 30%,transparent 70%,rgba(0,0,0,.42)),radial-gradient(ellipse at 50% 54%,transparent 12%,rgba(0,0,0,.22) 78%)!important}
+@keyframes tdV74EnergyPulse{from{opacity:.55;filter:blur(2px)}to{opacity:1;filter:blur(0)}}
+@keyframes tdV74Ring{from{rotate:0deg;scale:.96}to{rotate:360deg;scale:1.04}}
+@media(prefers-reduced-motion:reduce){#tdDoomsdayIntro .td-intro-portal:before,#tdDoomsdayIntro .td-intro-portal:after{animation:none!important}}
+
 /* V73: cinematic gateway polish — original artwork and responsive motion. */
 #tdDoomsdayIntro{background:#020504!important}
 #tdDoomsdayIntro:after{content:"";position:absolute;inset:0;pointer-events:none;z-index:1;background:linear-gradient(180deg,rgba(0,0,0,.12),transparent 28%,transparent 68%,rgba(0,0,0,.58)),radial-gradient(ellipse at 50% 55%,transparent 18%,rgba(0,0,0,.45) 78%)}
@@ -9253,7 +9283,7 @@ if(opStart)opStart.addEventListener('click',startOp);
 if(opOpts)opOpts.addEventListener('click',e=>{const b=e.target.closest('[data-op-answer]');if(!b||!opStarted)return;const q=opQuestions[opIndex],choice=Number(b.dataset.opAnswer);opScore+=q.scores[choice];opPieces.push(['Sinyal izi','Zaman mührü','Geçit anahtarı'][opIndex]);opStatus.textContent=q.why[choice];opIndex++;if(opIndex>=3){opStarted=false;localStorage.setItem(opDoneKey,'1');data.opBest=Math.max(Number(data.opBest)||0,opScore);const ending=opScore>=8?'ÇOKLU EVREN KORUYUCUSU':opScore>=6?'ZAMAN ÇİZGİSİ STRATEJİSTİ':'RİFT KAŞİFİ';addXP(60,'✦ '+ending);$('tduOpReward').textContent='HİKÂYE TAMAMLANDI · +60 XP · '+ending;$('tduOpQuestion').textContent='GEÇİT KAPANDI. SENİN HİKÂYEN KAYDA GEÇTİ.';$('tduOpOptions').innerHTML='<button type="button" class="tdu-btn" id="tduOpReplay">Sonucu tekrar gör</button>';$('tduOpBest').textContent='En iyi hikâye puanın: '+data.opBest+' · '+ending;paintOp();}else{setTimeout(showOpQuestion,420);}});
 if(localStorage.getItem(opDoneKey)){if(opQ){opQ.textContent='Bugünün operasyonu tamamlandı. Yarın yeni dosya açılacak.';opOpts.innerHTML='';opStatus.textContent='Günlük ödülün hesabında.';}$('tduOpReward').textContent='AÇILDI · Günlük ödül kazanıldı';}
 if($('tduOpBest'))$('tduOpBest').textContent='Kişisel rekor: '+(Number(data.opBest)||0)+' XP';
-const open=$('tdUniverseOpen');if(open)open.addEventListener('click',openHub);render();window.tdOpenDoomsdayHub=openHub;window.tdCloseDoomsdayHub=closeHub;
+const open=$('tdUniverseOpen');render();window.tdOpenDoomsdayHub=openHub;window.tdCloseDoomsdayHub=closeHub;
 })();
 </script>
 
@@ -9367,13 +9397,36 @@ const open=$('tdUniverseOpen');if(open)open.addEventListener('click',openHub);re
     else if(typeof window.tdCloseDoomsdayHub==='function'){window.tdCloseDoomsdayHub();}
   });
   const universeBtn=document.getElementById("tdUniverseOpen");
-  if(universeBtn)universeBtn.addEventListener("click",function(){
+  if(universeBtn)universeBtn.addEventListener("click",function(e){
+    e.preventDefault();e.stopPropagation();
     document.body.classList.add("td-marvel");apply(true);
+    entryPending=true;
+    if(typeof window.tdShowDoomsdayIntro==="function") window.tdShowDoomsdayIntro();
+    else if(typeof window.tdOpenDoomsdayHub==="function") window.tdOpenDoomsdayHub();
+    else setTimeout(()=>{ if(typeof window.tdOpenDoomsdayHub==="function") window.tdOpenDoomsdayHub(); },450);
   });
  }
  if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",init,{once:true});else init();
 })();
 </script>
+
+<script id="tdV74DoomsdayEntryFailsafe">
+(function(){
+  function ensureHub(){
+    const intro=document.getElementById('tdDoomsdayIntro');
+    const hub=document.getElementById('tdUniverseHub');
+    if(!hub || hub.classList.contains('open')) return;
+    if(intro && intro.getAttribute('aria-hidden')!=='true') return;
+    if(typeof window.tdOpenDoomsdayHub==='function') window.tdOpenDoomsdayHub();
+  }
+  window.addEventListener('td-doomsday-intro-finished',ensureHub);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden) setTimeout(ensureHub,180);});
+  const enter=document.getElementById('tdIntroEnter');
+  const skip=document.getElementById('tdIntroSkip');
+  [enter,skip].forEach(btn=>{if(btn)btn.addEventListener('click',()=>setTimeout(ensureHub,1100),{capture:false});});
+})();
+</script>
+
 <script id="tdIntroFinalWatchdog">
 (function(){
   // Controller beklenmedik şekilde çalışmazsa ekranın sonsuza kadar kalmasını engelle.
@@ -19304,5 +19357,67 @@ def td_version_v73():
         "all_intro_exit_paths_open_hub": True,
         "theme_toggle_launches_experience": True,
         "original_ambient_audio_preserved": True,
+        "requirements_and_env_modified": False,
+    }
+
+
+# V74 TEMPORARY MAINTENANCE WINDOW — Europe/Istanbul, 20 Dec 2026 at 18:00.
+# Public page requests show the maintenance screen after the scheduled time.
+# API endpoints remain available for health checks and deployment diagnostics.
+@app.middleware("http")
+async def td_v74_scheduled_maintenance(request: Request, call_next):
+    try:
+        from zoneinfo import ZoneInfo
+        local_now = datetime.now(ZoneInfo("Europe/Istanbul"))
+        maintenance_start = local_now.replace(year=2026, month=12, day=20, hour=18, minute=0, second=0, microsecond=0)
+        maintenance_active = local_now >= maintenance_start
+    except Exception:
+        maintenance_active = False
+
+    path = request.url.path or "/"
+    if maintenance_active and not path.startswith("/api/") and path not in ("/health", "/robots.txt", "/favicon.ico"):
+        maintenance_html = """<!doctype html>
+<html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Tekden AI · Bakım Molası</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;min-height:100%;font-family:Inter,system-ui,Segoe UI,sans-serif;background:#030806;color:#effff3}
+body{min-height:100vh;display:grid;place-items:center;overflow:hidden}
+.bg{position:fixed;inset:0;background:radial-gradient(ellipse at 50% 45%,rgba(24,126,66,.25),transparent 38%),radial-gradient(ellipse at 50% 110%,rgba(16,85,47,.22),transparent 55%),#030806}
+.bg:before,.bg:after{content:"";position:absolute;left:50%;top:50%;width:min(75vw,680px);aspect-ratio:1;border:1px solid rgba(92,255,154,.16);border-radius:50%;transform:translate(-50%,-50%);box-shadow:0 0 65px rgba(48,240,123,.08),inset 0 0 65px rgba(48,240,123,.06);animation:spin 36s linear infinite}
+.bg:after{width:min(58vw,510px);border-color:rgba(92,255,154,.1);animation-direction:reverse;animation-duration:25s}
+main{position:relative;width:min(92vw,680px);padding:54px 28px;text-align:center;border:1px solid rgba(91,239,144,.22);border-radius:26px;background:rgba(3,12,7,.76);box-shadow:0 25px 100px #0009,0 0 55px rgba(45,220,110,.08);backdrop-filter:blur(14px)}
+.mark{display:inline-flex;align-items:center;gap:9px;color:#9cf5bb;font-size:11px;font-weight:900;letter-spacing:.3em}
+.orb{width:9px;height:9px;border-radius:50%;background:#62f59a;box-shadow:0 0 18px #62f59a;animation:pulse 1.8s infinite}
+h1{font-size:clamp(34px,7vw,58px);line-height:1.02;letter-spacing:-.045em;margin:25px 0 14px}
+h1 span{color:#79efa7}
+p{max-width:480px;margin:0 auto;color:#b6c9bd;font-size:15px;line-height:1.8}
+.line{width:90px;height:2px;margin:28px auto;background:linear-gradient(90deg,transparent,#63ef9b,transparent)}
+small{display:block;color:#7f9b89;font-size:11px;letter-spacing:.16em;font-weight:800}
+@keyframes spin{to{rotate:360deg}}@keyframes pulse{50%{opacity:.35;transform:scale(.7)}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important}}
+</style></head><body><div class="bg"></div><main>
+<div class="mark"><i class="orb"></i> TEKDEN AI · SYSTEM UPDATE</div>
+<h1>Bakım <span>Molası</span></h1>
+<p>Tekden AI şu anda büyük bir güncelleme için hazırlanıyor. Daha iyi bir deneyim sunabilmek için kısa süreliğine hizmet dışındayız.</p>
+<div class="line"></div><small>YENİ GÜNCELLEMELER · 20 ARALIK · 18:00</small>
+</main></body></html>"""
+        return HTMLResponse(
+            content=maintenance_html,
+            status_code=503,
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate", "Retry-After": "3600"}
+        )
+    return await call_next(request)
+
+
+@app.get("/api/version-v74", include_in_schema=False)
+def td_version_v74():
+    return {
+        "app": "Tekden AI",
+        "build": "2026-12-20-v74-temporary-maintenance-and-intro-fix",
+        "doomsday_button_runs_intro_and_opens_hub": True,
+        "cinematic_intro_background_atmosphere_restored": True,
+        "scheduled_maintenance_timezone": "Europe/Istanbul",
+        "scheduled_maintenance_start": "2026-12-20T18:00:00+03:00",
+        "maintenance_page": "Tekden AI · Bakım Molası",
         "requirements_and_env_modified": False,
     }
