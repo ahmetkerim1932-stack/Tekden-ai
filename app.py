@@ -19580,3 +19580,42 @@ def td_version_v76():
         "maintenance": "public maintenance remains active; owner preview unchanged",
         "requirements_and_env_modified": False,
     }
+
+
+# V77: harden the Doomsday sidebar click path on the main chat page.
+@app.middleware("http")
+async def td_v77_doomsday_click_repair(request: Request, call_next):
+    response = await call_next(request)
+    if request.method != "GET" or request.url.path != "/" or response.status_code != 200:
+        return response
+    if "text/html" not in response.headers.get("content-type", ""):
+        return response
+    body = getattr(response, "body", None)
+    if body is None:
+        iterator = getattr(response, "body_iterator", None)
+        if iterator is None:
+            return response
+        chunks = []
+        async for chunk in iterator:
+            chunks.append(chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8"))
+        body = b"".join(chunks)
+    charset = getattr(response, "charset", None) or "utf-8"
+    html = body.decode(charset, errors="replace") if isinstance(body, bytes) else str(body)
+    if "tdV77HardDoomsdayEntryFix" not in html and "</body>" in html:
+        html = html.replace("</body>", r'\n<script id="tdV77HardDoomsdayEntryFix">\n(function(){\n let entering=false, guard=null;\n function revealExperience(){\n  const intro=document.getElementById(\'tdDoomsdayIntro\');\n  const legacy=document.getElementById(\'tdUniverseHub\');\n  const observatory=document.getElementById(\'tdV75Overlay\');\n  const launch=document.getElementById(\'tdV75Launch\');\n  document.body.classList.add(\'td-marvel\');\n  if(intro){intro.style.setProperty(\'display\',\'none\',\'important\');intro.style.setProperty(\'visibility\',\'hidden\',\'important\');intro.style.setProperty(\'pointer-events\',\'none\',\'important\');intro.setAttribute(\'aria-hidden\',\'true\');}\n  if(legacy)legacy.classList.add(\'open\');\n  if(observatory)observatory.classList.add(\'open\');\n  if(launch)launch.style.display=\'none\';\n  document.body.style.overflow=\'hidden\';\n  try{window.tdStartDoomsdayAmbience?.()}catch(e){}\n  entering=false;if(guard){clearTimeout(guard);guard=null;}\n }\n function beginEntry(){\n  if(entering)return;entering=true;document.body.classList.add(\'td-marvel\');\n  const intro=document.getElementById(\'tdDoomsdayIntro\');\n  if(intro&&typeof window.tdShowDoomsdayIntro===\'function\'){\n   window.tdShowDoomsdayIntro();\n   guard=setTimeout(revealExperience,4600);\n  }else revealExperience();\n }\n document.addEventListener(\'click\',function(e){\n  const trigger=e.target&&e.target.closest?e.target.closest(\'#tdUniverseOpen\'):null;\n  if(!trigger)return;\n  e.preventDefault();e.stopPropagation();if(e.stopImmediatePropagation)e.stopImmediatePropagation();\n  beginEntry();\n },true);\n window.tdEnterDoomsdayExperience=beginEntry;\n})();\n</script>\n' + "</body>", 1)
+    headers = {k:v for k,v in response.headers.items()
+               if k.lower() not in ("content-length","content-encoding","transfer-encoding","etag")}
+    headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+    return HTMLResponse(content=html, status_code=response.status_code, headers=headers,
+                        background=getattr(response, "background", None))
+
+
+@app.get("/api/version-v77", include_in_schema=False)
+def td_version_v77():
+    return {
+        "app": "Tekden AI",
+        "build": "2026-12-20-v77-doomsday-click-path-repair",
+        "entry": "capture-phase click handler with 4.6-second fail-safe",
+        "maintenance": "public maintenance remains active",
+        "requirements_and_env_modified": False,
+    }
