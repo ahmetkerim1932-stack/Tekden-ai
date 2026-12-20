@@ -9311,8 +9311,13 @@ setTimeout(()=>{if(user)tdRefreshGmailStatusV48();},800);
  const close=document.getElementById('tdV75Close');
  if(!overlay||!launch||!close)return;
  launch.addEventListener('click',()=>{overlay.classList.add('open');document.body.style.overflow='hidden';});
- close.addEventListener('click',()=>{overlay.classList.remove('open');document.body.style.overflow='';});
- overlay.addEventListener('click',e=>{if(e.target===overlay){overlay.classList.remove('open');document.body.style.overflow='';}});
+ close.addEventListener('click',()=>{
+  overlay.classList.remove('open');
+  document.body.style.overflow='hidden';
+  const launchAgain=document.getElementById('tdV75Launch');
+  if(launchAgain)launchAgain.style.display='block';
+ });
+ overlay.addEventListener('click',e=>{if(e.target===overlay){overlay.classList.remove('open');document.body.style.overflow='hidden';const b=document.getElementById('tdV75Launch');if(b)b.style.display='block';}});
  const details={
   tva:['TVA · Zaman Arşivi','Zaman çizgisi dosyaları, varyant profilleri ve olay bağlantıları için keşif alanı. Sonraki geliştirmede olayları kaynaklarıyla ve spoiler seviyeleriyle açacağız.'],
   nexus:['Multiverse Nexus','Evrenler arası bağlantıların görsel haritası. Sonraki aşamada portal düğümleri, kilitler ve keşif ilerlemesi eklenecek.'],
@@ -9343,7 +9348,19 @@ function stopDoomsdayAmbience(){tdAmbienceNodes.forEach(n=>{try{n.stop?.();n.dis
 function startDoomsdayAmbience(){if(!tdSoundOn||tdAmbienceCtx)return;const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;try{tdAmbienceCtx=new AC();const ctx=tdAmbienceCtx,master=ctx.createGain(),filter=ctx.createBiquadFilter();master.gain.value=0.0001;filter.type='lowpass';filter.frequency.value=520;filter.Q.value=.5;filter.connect(master);master.connect(ctx.destination);master.gain.setTargetAtTime(.035,ctx.currentTime,1.4);[55,82.41,110,164.81].forEach((f,i)=>{const o=ctx.createOscillator(),g=ctx.createGain();o.type=i===3?'sine':'triangle';o.frequency.value=f;g.gain.value=i===0?.24:i===1?.13:i===2?.075:.035;o.connect(g);g.connect(filter);o.start();tdAmbienceNodes.push(o,g);});tdAmbienceNodes.push(filter,master);ctx.resume?.();}catch(e){stopDoomsdayAmbience();}}
 const soundBtn=$('tduSoundToggle');function paintSound(){if(soundBtn){soundBtn.textContent=tdSoundOn?'♫ Ses açık':'♫ Ses kapalı';soundBtn.setAttribute('aria-pressed',tdSoundOn?'true':'false');}}
 if(soundBtn)soundBtn.addEventListener('click',()=>{tdSoundOn=!tdSoundOn;if(tdSoundOn)startDoomsdayAmbience();else stopDoomsdayAmbience();paintSound();});paintSound();window.tdStartDoomsdayAmbience=startDoomsdayAmbience;window.tdStopDoomsdayAmbience=stopDoomsdayAmbience;
-function openHub(){hub.classList.add('open');document.body.classList.add('td-marvel');render();startDoomsdayAmbience();}
+function openHub(){
+ hub.classList.add('open');
+ document.body.classList.add('td-marvel');
+ try{render();}catch(err){console.error('[Doomsday] Hub render error:',err);}
+ startDoomsdayAmbience();
+ // V76: Doomsday entry lands directly in the new experience, not on a blank
+ // theme layer or an unrelated old hub. The old hub remains underneath.
+ const observatory=document.getElementById('tdV75Overlay');
+ if(observatory) observatory.classList.add('open');
+ const launch=document.getElementById('tdV75Launch');
+ if(launch) launch.style.display='none';
+ document.body.style.overflow='hidden';
+}
 function closeHub(){hub.classList.remove('open');stopDoomsdayAmbience()}
 document.addEventListener('click',e=>{const t=e.target.closest('[data-tab],[data-tab-go],[data-prompt],[data-mission],[data-answer]');if(!t)return;if(t.dataset.tab||t.dataset.tabGo){tab(t.dataset.tab||t.dataset.tabGo);return}if(t.dataset.prompt){closeHub();const prompt=document.getElementById('prompt');if(prompt){prompt.value=t.dataset.prompt;prompt.focus()}return}if(t.dataset.mission){const id=t.dataset.mission,day=new Date().toISOString().slice(0,10);data.missions=data.missions||{};if(data.missions[id]===day){t.textContent='Tamamlandı ✓';return}data.missions[id]=day;addXP(id==='theory'?30:20,id==='character'?'🛡 Arşiv Kaşifi':'🧠 Teori Üreticisi');t.textContent='Tamamlandı ✓';return}if(t.dataset.answer!==undefined){const good=t.dataset.answer==='0';$('tduQuizFeedback').textContent=good?'Doğru! +25 XP':'Bu cevap doğru değil. Tekrar deneyebilirsin.';if(good&&!t.dataset.done){t.dataset.done='1';addXP(25,'🎯 Bilgi Arenası');}return}});
 $('tduClose').addEventListener('click',closeHub);document.addEventListener('keydown',e=>{if(e.key==='Escape')closeHub()});$('tduSaveTheory').addEventListener('click',()=>{const title=$('tduTheoryTitle').value.trim(),body=$('tduTheoryText').value.trim();if(!title||!body)return alert('Başlık ve teori metnini yaz.');data.theories.unshift({title,body,at:new Date().toLocaleDateString('tr-TR')});$('tduTheoryTitle').value='';$('tduTheoryText').value='';addXP(30,'🧠 İlk Teori');});$('tduAnalyzeTheory').addEventListener('click',()=>{const v=$('tduTheoryText').value.trim();if(!v)return alert('Önce teorini yaz.');closeHub();const p=$('prompt');p.value='Bu Marvel teorisini kanıtlar, karşı kanıtlar, tutarlılık ve alternatif açıklamalar açısından analiz et. Spoiler seviyemi önce sor: '+v;p.focus()});function renderTheories(){$('tduTheoryList').innerHTML=(data.theories||[]).map(x=>'<article class="tdu-card"><b>'+esc(x.title)+'</b><p>'+esc(x.body)+'</p><small class="tdu-muted">'+esc(x.at||'')+'</small></article>').join('')||'<p class="tdu-muted">Henüz teori kaydetmedin.</p>'}function renderDrafts(){$('tduDraftList').innerHTML=(data.drafts||[]).map(x=>'<article class="tdu-card">'+esc(x)+'</article>').join('')||'<p class="tdu-muted">Henüz taslak yok.</p>'}$('tduSaveDraft').addEventListener('click',()=>{const v=$('tduCommunityDraft').value.trim();if(!v)return;data.drafts.unshift(v);$('tduCommunityDraft').value='';save();renderDrafts()});function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -19549,5 +19566,17 @@ def td_version_v75():
         "public_maintenance": "active",
         "owner_preview": "authenticated OWNER_USERNAME account only",
         "features": ["Multiverse Observatory", "portal discovery prototype", "cinema chronicle prototype"],
+        "requirements_and_env_modified": False,
+    }
+
+
+@app.get("/api/version-v76", include_in_schema=False)
+def td_version_v76():
+    return {
+        "app": "Tekden AI",
+        "build": "2026-12-20-v76-doomsday-entry-experience-fix",
+        "doomsday_entry": "opens Multiverse Observatory automatically",
+        "legacy_hub": "preserved underneath for return navigation",
+        "maintenance": "public maintenance remains active; owner preview unchanged",
         "requirements_and_env_modified": False,
     }
