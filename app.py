@@ -9363,7 +9363,13 @@ function openHub(){
 }
 function closeHub(){hub.classList.remove('open');stopDoomsdayAmbience()}
 document.addEventListener('click',e=>{const t=e.target.closest('[data-tab],[data-tab-go],[data-prompt],[data-mission],[data-answer]');if(!t)return;if(t.dataset.tab||t.dataset.tabGo){tab(t.dataset.tab||t.dataset.tabGo);return}if(t.dataset.prompt){closeHub();const prompt=document.getElementById('prompt');if(prompt){prompt.value=t.dataset.prompt;prompt.focus()}return}if(t.dataset.mission){const id=t.dataset.mission,day=new Date().toISOString().slice(0,10);data.missions=data.missions||{};if(data.missions[id]===day){t.textContent='Tamamlandı ✓';return}data.missions[id]=day;addXP(id==='theory'?30:20,id==='character'?'🛡 Arşiv Kaşifi':'🧠 Teori Üreticisi');t.textContent='Tamamlandı ✓';return}if(t.dataset.answer!==undefined){const good=t.dataset.answer==='0';$('tduQuizFeedback').textContent=good?'Doğru! +25 XP':'Bu cevap doğru değil. Tekrar deneyebilirsin.';if(good&&!t.dataset.done){t.dataset.done='1';addXP(25,'🎯 Bilgi Arenası');}return}});
-$('tduClose').addEventListener('click',closeHub);document.addEventListener('keydown',e=>{if(e.key==='Escape')closeHub()});$('tduSaveTheory').addEventListener('click',()=>{const title=$('tduTheoryTitle').value.trim(),body=$('tduTheoryText').value.trim();if(!title||!body)return alert('Başlık ve teori metnini yaz.');data.theories.unshift({title,body,at:new Date().toLocaleDateString('tr-TR')});$('tduTheoryTitle').value='';$('tduTheoryText').value='';addXP(30,'🧠 İlk Teori');});$('tduAnalyzeTheory').addEventListener('click',()=>{const v=$('tduTheoryText').value.trim();if(!v)return alert('Önce teorini yaz.');closeHub();const p=$('prompt');p.value='Bu Marvel teorisini kanıtlar, karşı kanıtlar, tutarlılık ve alternatif açıklamalar açısından analiz et. Spoiler seviyemi önce sor: '+v;p.focus()});function renderTheories(){$('tduTheoryList').innerHTML=(data.theories||[]).map(x=>'<article class="tdu-card"><b>'+esc(x.title)+'</b><p>'+esc(x.body)+'</p><small class="tdu-muted">'+esc(x.at||'')+'</small></article>').join('')||'<p class="tdu-muted">Henüz teori kaydetmedin.</p>'}function renderDrafts(){$('tduDraftList').innerHTML=(data.drafts||[]).map(x=>'<article class="tdu-card">'+esc(x)+'</article>').join('')||'<p class="tdu-muted">Henüz taslak yok.</p>'}$('tduSaveDraft').addEventListener('click',()=>{const v=$('tduCommunityDraft').value.trim();if(!v)return;data.drafts.unshift(v);$('tduCommunityDraft').value='';save();renderDrafts()});function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+$('tduClose').addEventListener('click',closeHub);document.addEventListener('keydown',e=>{if(e.key==='Escape')closeHub()});$('tduSaveTheory').addEventListener('click',()=>{const title=$('tduTheoryTitle').value.trim(),body=$('tduTheoryText').value.trim();if(!title||!body)return alert('Başlık ve teori metnini yaz.');data.theories.unshift({title,body,at:new Date().toLocaleDateString('tr-TR')});$('tduTheoryTitle').value='';$('tduTheoryText').value='';addXP(30,'🧠 İlk Teori');});$('tduAnalyzeTheory').addEventListener('click',()=>{const v=$('tduTheoryText').value.trim();if(!v)return alert('Önce teorini yaz.');closeHub();const p=$('prompt');p.value='Bu Marvel teorisini kanıtlar, karşı kanıtlar, tutarlılık ve alternatif açıklamalar açısından analiz et. Spoiler seviyemi önce sor: '+v;p.focus()});function renderTheories(){$('tduTheoryList').innerHTML=(data.theories||[]).map(x=>'<article class="tdu-card"><b>'+esc(x.title)+'</b><p>'+esc(x.body)+'</p><small class="tdu-muted">'+esc(x.at||'')+'</small></article>').join('')||'<p class="tdu-muted">Henüz teori kaydetmedin.</p>'}function renderDrafts(){$('tduDraftList').innerHTML=(data.drafts||[]).map(x=>'<article class="tdu-card">'+esc(x)+'</article>').join('')||'<p class="tdu-muted">Henüz taslak yok.</p>'}const tduSaveDraftButton=$('tduSaveDraft');
+if(tduSaveDraftButton)tduSaveDraftButton.addEventListener('click',()=>{
+ const draftInput=$('tduCommunityDraft');
+ if(!draftInput)return;
+ const v=draftInput.value.trim();if(!v)return;
+ data.drafts.unshift(v);draftInput.value='';save();renderDrafts();
+});function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 
 // V69 daily multiverse anomaly: rotating puzzle, streak and share card.
 const rifts=[
@@ -19582,14 +19588,15 @@ def td_version_v76():
     }
 
 
-# V77: harden the Doomsday sidebar click path on the main chat page.
+# V78: inject a syntactically valid Doomsday entry handler into the main HTML response.
 @app.middleware("http")
-async def td_v77_doomsday_click_repair(request: Request, call_next):
+async def td_v78_doomsday_click_repair(request: Request, call_next):
     response = await call_next(request)
     if request.method != "GET" or request.url.path != "/" or response.status_code != 200:
         return response
     if "text/html" not in response.headers.get("content-type", ""):
         return response
+
     body = getattr(response, "body", None)
     if body is None:
         iterator = getattr(response, "body_iterator", None)
@@ -19599,23 +19606,107 @@ async def td_v77_doomsday_click_repair(request: Request, call_next):
         async for chunk in iterator:
             chunks.append(chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8"))
         body = b"".join(chunks)
+
     charset = getattr(response, "charset", None) or "utf-8"
     html = body.decode(charset, errors="replace") if isinstance(body, bytes) else str(body)
-    if "tdV77HardDoomsdayEntryFix" not in html and "</body>" in html:
-        html = html.replace("</body>", r'\n<script id="tdV77HardDoomsdayEntryFix">\n(function(){\n let entering=false, guard=null;\n function revealExperience(){\n  const intro=document.getElementById(\'tdDoomsdayIntro\');\n  const legacy=document.getElementById(\'tdUniverseHub\');\n  const observatory=document.getElementById(\'tdV75Overlay\');\n  const launch=document.getElementById(\'tdV75Launch\');\n  document.body.classList.add(\'td-marvel\');\n  if(intro){intro.style.setProperty(\'display\',\'none\',\'important\');intro.style.setProperty(\'visibility\',\'hidden\',\'important\');intro.style.setProperty(\'pointer-events\',\'none\',\'important\');intro.setAttribute(\'aria-hidden\',\'true\');}\n  if(legacy)legacy.classList.add(\'open\');\n  if(observatory)observatory.classList.add(\'open\');\n  if(launch)launch.style.display=\'none\';\n  document.body.style.overflow=\'hidden\';\n  try{window.tdStartDoomsdayAmbience?.()}catch(e){}\n  entering=false;if(guard){clearTimeout(guard);guard=null;}\n }\n function beginEntry(){\n  if(entering)return;entering=true;document.body.classList.add(\'td-marvel\');\n  const intro=document.getElementById(\'tdDoomsdayIntro\');\n  if(intro&&typeof window.tdShowDoomsdayIntro===\'function\'){\n   window.tdShowDoomsdayIntro();\n   guard=setTimeout(revealExperience,4600);\n  }else revealExperience();\n }\n document.addEventListener(\'click\',function(e){\n  const trigger=e.target&&e.target.closest?e.target.closest(\'#tdUniverseOpen\'):null;\n  if(!trigger)return;\n  e.preventDefault();e.stopPropagation();if(e.stopImmediatePropagation)e.stopImmediatePropagation();\n  beginEntry();\n },true);\n window.tdEnterDoomsdayExperience=beginEntry;\n})();\n</script>\n' + "</body>", 1)
-    headers = {k:v for k,v in response.headers.items()
-               if k.lower() not in ("content-length","content-encoding","transfer-encoding","etag")}
+
+    if "tdV78DoomsdayEntryRepair" not in html and "</body>" in html:
+        injected_script = """<script id="tdV78DoomsdayEntryRepair">
+(function () {
+  let entering = false;
+  let guard = null;
+
+  function revealExperience() {
+    const intro = document.getElementById("tdDoomsdayIntro");
+    const legacy = document.getElementById("tdUniverseHub");
+    const observatory = document.getElementById("tdV75Overlay");
+    const launch = document.getElementById("tdV75Launch");
+
+    document.body.classList.add("td-marvel");
+    if (intro) {
+      intro.style.setProperty("display", "none", "important");
+      intro.style.setProperty("visibility", "hidden", "important");
+      intro.style.setProperty("pointer-events", "none", "important");
+      intro.setAttribute("aria-hidden", "true");
+    }
+    if (legacy) legacy.classList.add("open");
+    if (observatory) observatory.classList.add("open");
+    if (launch) launch.style.display = "none";
+    document.body.style.overflow = "hidden";
+
+    try {
+      if (typeof window.tdStartDoomsdayAmbience === "function") {
+        window.tdStartDoomsdayAmbience();
+      }
+    } catch (error) {
+      console.warn("[Doomsday] Ambience could not start:", error);
+    }
+
+    entering = false;
+    if (guard !== null) {
+      window.clearTimeout(guard);
+      guard = null;
+    }
+  }
+
+  function beginEntry() {
+    if (entering) return;
+    entering = true;
+    document.body.classList.add("td-marvel");
+
+    const intro = document.getElementById("tdDoomsdayIntro");
+    if (intro && typeof window.tdShowDoomsdayIntro === "function") {
+      try {
+        window.tdShowDoomsdayIntro();
+        guard = window.setTimeout(revealExperience, 4600);
+      } catch (error) {
+        console.error("[Doomsday] Intro failed; opening experience:", error);
+        revealExperience();
+      }
+    } else {
+      revealExperience();
+    }
+  }
+
+  document.addEventListener("click", function (event) {
+    const target = event.target;
+    const trigger = target && typeof target.closest === "function"
+      ? target.closest("#tdUniverseOpen")
+      : null;
+    if (!trigger) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    if (typeof event.stopImmediatePropagation === "function") {
+      event.stopImmediatePropagation();
+    }
+    beginEntry();
+  }, true);
+
+  window.tdEnterDoomsdayExperience = beginEntry;
+})();
+</script>"""
+        html = html.replace("</body>", injected_script + "\n</body>", 1)
+
+    headers = {
+        key: value for key, value in response.headers.items()
+        if key.lower() not in ("content-length", "content-encoding", "transfer-encoding", "etag")
+    }
     headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
-    return HTMLResponse(content=html, status_code=response.status_code, headers=headers,
-                        background=getattr(response, "background", None))
+    return HTMLResponse(
+        content=html,
+        status_code=response.status_code,
+        headers=headers,
+        background=getattr(response, "background", None),
+    )
 
 
-@app.get("/api/version-v77", include_in_schema=False)
+@app.get("/api/version-v78", include_in_schema=False)
 def td_version_v77():
     return {
         "app": "Tekden AI",
-        "build": "2026-12-20-v77-doomsday-click-path-repair",
-        "entry": "capture-phase click handler with 4.6-second fail-safe",
+        "build": "2026-12-20-v78-doomsday-javascript-repair",
+        "entry": "valid HTML script injection; missing optional draft control guarded",
         "maintenance": "public maintenance remains active",
         "requirements_and_env_modified": False,
     }
