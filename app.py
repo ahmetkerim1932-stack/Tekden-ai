@@ -19558,7 +19558,7 @@ def td_version_v74():
         "doomsday_button_runs_intro_and_opens_hub": True,
         "cinematic_intro_background_atmosphere_restored": True,
         "scheduled_maintenance_timezone": "Europe/Istanbul",
-        "scheduled_maintenance_start": "2026-12-20T18:00:00+03:00",
+        "scheduled_maintenance_start": "2026-12-20T00:00:00+03:00",
         "maintenance_page": "Tekden AI · Bakım Molası",
         "requirements_and_env_modified": False,
     }
