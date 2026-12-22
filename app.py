@@ -2564,6 +2564,17 @@ Yazım ve anlatım kuralları:
 - Web kaynakları sağlandıysa yanıtını bu kaynaklara dayandır, kaynakların desteklemediği iddiaları kesin sunma ve yanıt sonunda kaynak URL'lerini belirt.
 """
     system += "\n\n" + plan_rules
+    system += "\n\nTEKDEN AI V80 YANIT KALİTESİ:\n" \
+        "Kullanıcının amacını ilk cümlede doğru yakala ve doğrudan işe başla. " \
+        "Bir istekte birden fazla çıktı varsa hiçbirini atlama. Önceki konuşmadaki " \
+        "kararları ve açık kısıtları koru; kullanıcı fikrini değiştirdiğinde yeni isteği " \
+        "esas al. Teknik konularda öneri vermeden önce mevcut kodu, sürümü ve hata " \
+        "mesajını incele; doğrulanmamış dosya, bağlantı, özellik veya test sonucu uydurma. " \
+        "Güncel bilgi gerekiyorsa araştır ve kaynakları iddiaların yanına ekle. " \
+        "Karmaşık projelerde uygulanabilir en küçük çalışan adımı üret, ardından " \
+        "sınırları ve doğrulama durumunu açıkça belirt. Kullanıcı kısa yanıt istiyorsa " \
+        "kısa kal; istemedikçe anket veya gereksiz soru üretme. Türkçede doğal ve " \
+        "özenli anlatım kullan. Kesin olmayan yorumları gerçeklerden açıkça ayır."
     if body.deep_think:
         system += ("\n\nDerin düşünme tercihi etkin: karmaşık noktaları dikkatlice değerlendir, "
                    "varsayımları ve alternatif açıklamaları kontrol et, gerekiyorsa hesapları/kanıtları "
@@ -19497,7 +19508,8 @@ async def td_v74_scheduled_maintenance(request: Request, call_next):
         from zoneinfo import ZoneInfo
         local_now = datetime.now(ZoneInfo("Europe/Istanbul"))
         maintenance_start = local_now.replace(year=2026, month=12, day=20, hour=18, minute=0, second=0, microsecond=0)
-        maintenance_active = local_now >= maintenance_start
+        # V80: the owner explicitly ended the maintenance window.
+        maintenance_active = False
     except Exception:
         maintenance_active = False
 
@@ -19558,7 +19570,7 @@ def td_version_v74():
         "doomsday_button_runs_intro_and_opens_hub": True,
         "cinematic_intro_background_atmosphere_restored": True,
         "scheduled_maintenance_timezone": "Europe/Istanbul",
-        "scheduled_maintenance_start": "2026-12-20T00:00:00+03:00",
+        "scheduled_maintenance_start": "2026-12-20T18:00:00+03:00",
         "maintenance_page": "Tekden AI · Bakım Molası",
         "requirements_and_env_modified": False,
     }
@@ -19882,5 +19894,96 @@ def td_version_v79():
         "existing_maintenance_preserved": True,
         "existing_community_api_reused": True,
         "preview_progress_storage": "browser_local_storage",
+        "requirements_and_env_modified": False,
+    }
+
+
+# V80 — public reopening, one-time return announcement, and useful quick actions.
+@app.middleware("http")
+async def td_v80_reopening_welcome(request: Request, call_next):
+    response = await call_next(request)
+    if request.method != "GET" or request.url.path != "/" or response.status_code != 200:
+        return response
+    if "text/html" not in response.headers.get("content-type", ""):
+        return response
+    body = getattr(response, "body", None)
+    if body is None:
+        iterator = getattr(response, "body_iterator", None)
+        if iterator is None:
+            return response
+        chunks = []
+        async for chunk in iterator:
+            chunks.append(chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8"))
+        body = b"".join(chunks)
+    charset = getattr(response, "charset", None) or "utf-8"
+    html = body.decode(charset, errors="replace") if isinstance(body, bytes) else str(body)
+    if "tdV80ReturnAnnouncement" not in html and "</body>" in html:
+        addon = r'''<style id="tdV80ReturnStyles">
+#tdV80ReturnAnnouncement{position:fixed;inset:0;z-index:999999;display:none;align-items:center;justify-content:center;padding:22px;background:radial-gradient(ellipse at 50% 42%,rgba(20,105,67,.48),rgba(2,8,8,.94) 68%),linear-gradient(135deg,#06130f,#030708);backdrop-filter:blur(12px)}
+#tdV80ReturnAnnouncement .tdv80-card{position:relative;width:min(680px,100%);padding:clamp(26px,5vw,48px);border:1px solid rgba(133,255,190,.32);border-radius:26px;background:linear-gradient(145deg,rgba(10,25,20,.96),rgba(4,10,12,.96));box-shadow:0 28px 110px #000b,0 0 65px rgba(40,220,125,.12);text-align:center;color:#f1fff6;overflow:hidden}
+#tdV80ReturnAnnouncement .tdv80-card:before{content:"";position:absolute;width:420px;height:420px;border:1px solid rgba(125,255,180,.12);border-radius:50%;left:50%;top:-300px;transform:translateX(-50%);box-shadow:0 0 0 35px rgba(125,255,180,.025),0 0 0 75px rgba(125,255,180,.02)}
+#tdV80ReturnAnnouncement .tdv80-mark{position:relative;color:#8df5b5;font-size:10px;font-weight:800;letter-spacing:.28em}
+#tdV80ReturnAnnouncement h2{position:relative;margin:24px 0 14px;font-size:clamp(27px,5.5vw,47px);line-height:1.08;letter-spacing:-.035em}
+#tdV80ReturnAnnouncement p{position:relative;max-width:530px;margin:0 auto;color:#c0d2c7;font-size:clamp(14px,2vw,17px);line-height:1.8}
+#tdV80ReturnAnnouncement .tdv80-date{position:relative;margin-top:22px;color:#8df5b5;font-size:11px;font-weight:800;letter-spacing:.17em}
+#tdV80ReturnAnnouncement button{position:relative;margin-top:28px;padding:13px 24px;border:0;border-radius:12px;background:#8df5b5;color:#06130c;font-weight:900;letter-spacing:.1em;cursor:pointer}
+@keyframes tdv80Pulse{50%{opacity:.45;transform:scale(.92)}}
+#tdV80ReturnAnnouncement .tdv80-orb{display:inline-block;width:8px;height:8px;margin-right:9px;border-radius:50%;background:#8df5b5;box-shadow:0 0 18px #8df5b5;animation:tdv80Pulse 2s infinite}
+.td-v80-quick{cursor:pointer}
+@media(prefers-reduced-motion:reduce){#tdV80ReturnAnnouncement *{animation:none!important}}
+</style>
+<div id="tdV80ReturnAnnouncement" role="dialog" aria-modal="true" aria-labelledby="tdV80ReturnTitle">
+ <div class="tdv80-card"><div class="tdv80-mark"><i class="tdv80-orb"></i>TEKDEN AI · YENİDEN HOŞ GELDİN</div>
+ <h2 id="tdV80ReturnTitle">Bakım molamızda<br>maalesef yeni güncellemeyi yetiştiremedik.</h2>
+ <p>Ancak çalışmalarımız devam ediyor. Gerçekten dev gibi bir güncelleme üzerinde çalışıyoruz. Yeni deneyimin en geç <strong>1–1,5 ay içinde</strong> hazır olmasını hedefliyoruz. Bu süreçte Tekden AI'ı kullanmaya devam edebilirsin.</p>
+ <div class="tdv80-date">YENİ DÖNEM BAŞLIYOR · TEKDEN AI</div>
+ <button type="button" id="tdV80ReturnContinue">TEKDEN AI'YA DEVAM ET</button>
+ </div>
+</div>
+<script id="tdV80ReturnAnnouncementScript">
+(function(){
+ const key='tekden_v80_return_announcement_seen_2026';
+ const modal=document.getElementById('tdV80ReturnAnnouncement');
+ const close=document.getElementById('tdV80ReturnContinue');
+ if(modal && close && !localStorage.getItem(key)){
+   modal.style.display='flex'; document.body.style.overflow='hidden';
+   close.addEventListener('click',function(){
+     localStorage.setItem(key,'1'); modal.style.display='none'; document.body.style.overflow='';
+   });
+ }
+ const grid=document.querySelector('.welcomegrid');
+ const prompt=document.getElementById('prompt');
+ if(grid && prompt && !document.getElementById('tdV80QuickActions')){
+   const wrap=document.createElement('div'); wrap.id='tdV80QuickActions'; wrap.style.cssText='display:contents';
+   const actions=[
+    ['✦','Yanıtı derinleştir','Bir konuyu daha kapsamlı, örneklerle ve önemli ayrıntıları atlamadan açıkla.'],
+    ['▤','Adım adım öğren','Bu konuyu seviyeme uygun şekilde adım adım öğret; örnekler ve kısa kontrol soruları ekle.'],
+    ['⌘','Proje planı oluştur','Bu fikri uygulanabilir bir projeye dönüştür; aşamalar, gerekli araçlar, riskler ve ilk çalışan adımı belirle.']
+   ];
+   actions.forEach(function(item){
+    const b=document.createElement('button'); b.type='button'; b.className='feature td-v80-quick';
+    b.innerHTML='<span class="ico"></span><span><b></b><small></small></span>';
+    b.querySelector('.ico').textContent=item[0]; b.querySelector('b').textContent=item[1]; b.querySelector('small').textContent=item[2];
+    b.addEventListener('click',function(){prompt.value=item[2]+'\n\nKonu: ';prompt.focus();prompt.setSelectionRange(prompt.value.length,prompt.value.length);});
+    wrap.appendChild(b);
+   });
+   grid.appendChild(wrap);
+ }
+})();
+</script>'''
+        html = html.replace("</body>", addon + "\n</body>", 1)
+    headers = {k:v for k,v in response.headers.items() if k.lower() not in ("content-length","content-encoding","transfer-encoding","etag")}
+    headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    return HTMLResponse(content=html, status_code=response.status_code, headers=headers, background=getattr(response,"background",None))
+
+@app.get("/api/version-v80", include_in_schema=False)
+def td_version_v80():
+    return {
+        "app": "Tekden AI",
+        "build": "2026-12-22-v80-public-reopening-and-quality-update",
+        "public_maintenance": False,
+        "first_return_announcement": "one-time per browser; dismissible",
+        "quick_actions": ["answer_deeper", "step_by_step_learning", "project_planner_prompt"],
+        "chat_quality_instruction": "expanded",
         "requirements_and_env_modified": False,
     }
